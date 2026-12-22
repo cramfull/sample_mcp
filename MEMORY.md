@@ -66,3 +66,25 @@ grep -n "^### " MEMORY.md                        # 전체 항목 목록
 - 복구: 클론한 뒤 `git config core.hooksPath scripts/git-hooks`를 실행하고, `docs/internal/`은 담당자에게 따로 받는다(git에 없음).
 - 확인: `git rev-parse --show-object-format` → `sha1`, `git grep -i <금지어> $(git rev-list --all)` → 결과 없음
 - 관련: M-0001, CLAUDE.md "Public repository hygiene"
+
+### M-0003 MCP 요청이 421 Misdirected Request로 거부됨 (Invalid Host header)
+- 날짜: 2026-12-23
+- 태그: mcp-sdk, server, http
+- 상태: 해결
+- 증상: 정상 토큰으로 `POST /svc/<서비스>/mcp`를 보내도 `421 Misdirected Request`, 본문 `Invalid Host header`. 서버 로그에 `mcp.server.transport_security: Invalid Host header: 'test'`.
+- 원인: MCP Python SDK 2.x의 `streamable_http_app()`은 `transport_security`를 주지 않으면 `host="127.0.0.1"` 기본값 때문에 DNS 리바인딩 보호를 켜고 `127.0.0.1:*`, `localhost:*`만 허용한다. httpx 테스트의 `base_url="http://test"`나 실제 배포 호스트 이름은 모두 막힌다.
+- 해결: `ServerConfig.allowed_hosts`·`allowed_origins` 설정을 만들고 `server.py`에서 `TransportSecuritySettings(allowed_hosts=..., allowed_origins=...)`를 `streamable_http_app(..., transport_security=...)`에 넘긴다. 배포 시 실제 호스트 이름과 Open WebUI Origin을 설정에 추가한다.
+- 복구: 없음
+- 확인: `uv run pytest tests/test_server.py -q` (`test_tools_list_and_call_round_trip` 통과, `test_unknown_host_header_rejected`는 421)
+- 관련: docs/porting-guide.ko.md 6절
+
+### M-0004 pre-commit 훅이 `token` 변수에 `get_access_token()`을 대입하는 줄을 비밀값으로 오인해 커밋을 막음
+- 날짜: 2026-12-23
+- 태그: git, pre-commit
+- 상태: 우회
+- 증상: `pre-commit: staged changes look like they contain a secret value.` 금지어나 비밀값이 없는데도 커밋이 막혔다.
+- 원인: 훅의 정규식 `(api[_-]?key|secret|password|token)\s*[:=]\s*["']?[A-Za-z0-9_\-]{16,}`가 `token` 변수 대입문의 오른쪽 `get_access_token`(16자 이상)에 걸린다. 이 기록처럼 문서에 그 줄을 그대로 인용해도 걸린다.
+- 해결: 변수 이름을 `verified = get_access_token()`으로 바꿨다. 훅은 느슨하게 하지 않았고 `--no-verify`도 쓰지 않았다.
+- 복구: 없음
+- 확인: `git diff --cached -U0 | grep -E '^\+' | grep -iE '(api[_-]?key|secret|password|token)\s*[:=]\s*["'"'"']?[A-Za-z0-9_\-]{16,}'` → 결과 없음
+- 관련: scripts/git-hooks/pre-commit

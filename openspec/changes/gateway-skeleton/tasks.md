@@ -33,6 +33,6 @@
 
 ## 6. 검토와 문서
 
-- [ ] 6.1 reviewer 보안 리뷰, 차단 항목 수정 — 확인: 남은 차단 항목 없음
-- [ ] 6.2 tester 정적 검사와 시나리오 문서 `docs/scenarios/gateway-skeleton.ko.md` — 확인: 파일과 정적 검사 결과
-- [ ] 6.3 README(한글) 실행 방법과 툴 목록, CLAUDE.md 명령어 갱신 — 확인: 문서에 적은 명령을 실제로 실행
+- [x] 6.1 reviewer 보안 리뷰, 차단 항목 수정 — 확인: 남은 차단 항목 없음
+- [x] 6.2 tester 정적 검사와 시나리오 문서 `docs/scenarios/gateway-skeleton.ko.md` — 확인: 파일과 정적 검사 결과
+- [x] 6.3 README(한글) 실행 방법과 툴 목록, CLAUDE.md 명령어 갱신 — 확인: 문서에 적은 명령을 실제로 실행
