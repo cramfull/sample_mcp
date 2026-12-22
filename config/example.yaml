@@ -1,0 +1,78 @@
+# Example gateway config for local development (fake backend, static dev tokens).
+# Real deployments: auth.mode=jwks with the company IdP, and real backends (after the P0 spike).
+server:
+  host: 127.0.0.1
+  port: 8000
+  cursor_secret_env: GATEWAY_CURSOR_SECRET
+  chat_id_header: x-openwebui-chat-id
+
+auth:
+  mode: static                      # local only; use jwks in any shared environment
+  static_secret_env: GATEWAY_DEV_JWT_SECRET
+  issuer: http://127.0.0.1:8000/dev-issuer
+  audience: query-gateway
+  user_claim: sub
+  groups_claim: groups
+  resource_server_url: http://127.0.0.1:8000
+
+limits:
+  max_rows: 1000
+  page_size: 100
+  max_partition_days: 31
+  max_attempts: 3
+
+logging:
+  audit_path: logs/audit.jsonl
+  query_log_path: logs/query_log.jsonl
+  retention_days: 183
+
+services:
+  - name: svc_demo
+    engine: trino
+    timezone: Asia/Seoul
+    default_catalog: iceberg
+    default_schema: demo
+    backend:
+      type: fake
+      fake_data:
+        tables:
+          iceberg.demo.load_events:
+            columns:
+              - {name: dt, type: date, comment: load date (partition)}
+              - {name: source_id, type: varchar, comment: source system id}
+              - {name: row_count, type: bigint, comment: rows loaded}
+              - {name: owner_email, type: varchar, comment: owner contact}
+            partition_columns: [dt]
+            rows:
+              - ["2026-12-23", "A", 1200, "a@example.com"]
+              - ["2026-12-23", "B", 800, "b@example.com"]
+          iceberg.demo.sources:
+            columns:
+              - {name: source_id, type: varchar, comment: source system id}
+              - {name: name, type: varchar, comment: display name}
+            rows:
+              - ["A", "source A"]
+              - ["B", "source B"]
+    tables:
+      - name: iceberg.demo.load_events
+        description: daily load results per source system
+        partition_column: dt
+        partition_type: date
+        max_partition_days: 31
+        sensitive_columns: [owner_email]
+      - name: iceberg.demo.sources
+        description: source system master
+        allow_select_star: true
+    roles:
+      - name: analyst
+        groups: [svc-demo-analyst]
+        operations: [SELECT]
+        tables: ["*"]
+        log_level: query
+      - name: viewer
+        groups: [svc-demo-viewer]
+        operations: [SELECT]
+        tables: [iceberg.demo.load_events]
+        scope: "This role sees only rows of its own source system."
+        log_level: metadata
+        limits: {max_rows: 200, page_size: 50}
