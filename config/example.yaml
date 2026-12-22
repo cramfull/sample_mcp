@@ -9,6 +9,8 @@ server:
   # (and the Open WebUI origin) when deploying, or every request gets 421 Misdirected Request.
   allowed_hosts: ["127.0.0.1:*", "localhost:*"]
   allowed_origins: ["http://127.0.0.1:*", "http://localhost:*"]
+  # Prometheus text at /metrics. It has no auth of its own: enable only on an internal network.
+  metrics_enabled: false
 
 auth:
   mode: static                      # local only; use jwks in any shared environment
@@ -24,6 +26,9 @@ limits:
   page_size: 100
   max_partition_days: 31
   max_attempts: 3
+  max_calls_per_minute: 120         # per user and service, all tools
+  queue_timeout_seconds: 10         # wait this long for a free backend slot, then GW_BACKEND_BUSY
+  query_timeout_seconds: 60         # the gateway stops waiting after this; keep engine limits on too
 
 logging:
   audit_path: logs/audit.jsonl
@@ -36,6 +41,7 @@ services:
     timezone: Asia/Seoul
     default_catalog: iceberg
     default_schema: demo
+    max_concurrent_queries: 5       # backend queries in flight at once (per replica)
     backend:
       type: fake
       fake_data:

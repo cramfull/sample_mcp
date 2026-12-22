@@ -44,6 +44,8 @@ class Limits(_Strict):
     cursor_ttl_seconds: int = Field(1800, ge=1)
     max_page_bytes: int = Field(65536, ge=1024)  # CSV size cap of one page (FR-5.1)
     max_failures_per_hour: int = Field(30, ge=1)  # per user, across chats (chat ids come from a header)
+    max_calls_per_minute: int = Field(120, ge=1)  # per user and service, all tools (FR-10.3)
+    queue_timeout_seconds: float = Field(10, ge=0)  # wait for a free backend slot (FR-6.4)
 
 
 class LimitsOverride(_Strict):
@@ -97,6 +99,7 @@ class ServiceConfig(_Strict):
     default_catalog: str | None = None
     default_schema: str | None = None
     backend: BackendConfig = BackendConfig()
+    max_concurrent_queries: int = Field(5, ge=1)  # backend queries in flight per replica (FR-6.4)
     tables: tuple[TableConfig, ...] = ()
     roles: tuple[RoleConfig, ...] = ()
 
@@ -164,6 +167,8 @@ class ServerConfig(_Strict):
     # DNS-rebinding protection (MCP spec): Host and Origin values clients may use. ":*" = any port.
     allowed_hosts: tuple[str, ...] = ("127.0.0.1:*", "localhost:*")
     allowed_origins: tuple[str, ...] = ("http://127.0.0.1:*", "http://localhost:*")
+    # Prometheus text at /metrics (FR-10.2). No auth of its own: enable only on an internal network.
+    metrics_enabled: bool = False
 
 
 class GatewayConfig(_Strict):

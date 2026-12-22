@@ -8,6 +8,7 @@ GatewayError into a ToolError whose text is the error contract JSON (FR-7.1).
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import re
@@ -15,7 +16,7 @@ from collections.abc import AsyncIterator, Awaitable
 from typing import Any, TypeVar
 
 from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.auth.routes import create_protected_resource_routes
+from mcp.server.auth.routes import build_resource_metadata_url, create_protected_resource_routes
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -23,7 +24,10 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import Tool as MCPTool
 from pydantic import AnyHttpUrl
 from starlette.applications import Starlette
-from starlette.routing import BaseRoute, Mount
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
+from starlette.routing import BaseRoute, Mount, Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from query_gateway.audit import JsonlSink
 from query_gateway.auth import JwtTokenVerifier
@@ -32,6 +36,7 @@ from query_gateway.backends import Backend, build_backend
 from query_gateway.config import GatewayConfig, ServiceConfig
 from query_gateway.errors import Code, GatewayError
 from query_gateway.identity import Identity
+from query_gateway.metrics import Metrics
 from query_gateway.results import CursorCodec, ResultCache
 from query_gateway.service import GatewayService
 from query_gateway.state import InMemoryChatStateStore
@@ -65,6 +70,7 @@ def build_app(cfg: GatewayConfig, *, backends: dict[str, Backend] | None = None)
         query_log=JsonlSink(cfg.logging.query_log_path),
         cursors=CursorCodec(secret.encode()),
         results=ResultCache(ttl_seconds=cfg.limits.cursor_ttl_seconds),
+        metrics=Metrics(frozenset(s.name for s in cfg.services)),
     )
     verifier = JwtTokenVerifier(cfg.auth)
     if cfg.auth.mode == "static":
@@ -88,13 +94,24 @@ def build_app(cfg: GatewayConfig, *, backends: dict[str, Backend] | None = None)
             ),
         )
         servers.append(server)
-        routes.append(Mount(f"/svc/{svc.name}", app=sub_app))
+        metadata_url = build_resource_metadata_url(resource_url)
+        admission = AdmissionMiddleware(
+            sub_app, cfg=cfg, svc=svc, verifier=verifier, metadata_url=metadata_url
+        )
+        routes.append(Mount(f"/svc/{svc.name}", app=admission))
         # RFC 9728 discovery lives at the host root, outside the mounted sub-app.
         routes.extend(
             create_protected_resource_routes(
                 resource_url=resource_url, authorization_servers=[AnyHttpUrl(cfg.auth.issuer)]
             )
         )
+
+    if cfg.server.metrics_enabled:
+
+        async def metrics(_: Request) -> PlainTextResponse:
+            return PlainTextResponse(service.metrics.render(), media_type="text/plain; version=0.0.4")
+
+        routes.append(Route("/metrics", metrics, methods=["GET"]))
 
     @contextlib.asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
@@ -104,6 +121,76 @@ def build_app(cfg: GatewayConfig, *, backends: dict[str, Backend] | None = None)
             yield
 
     return Starlette(routes=routes, lifespan=lifespan)
+
+
+class AdmissionMiddleware:
+    """Reject a valid token whose groups map to no role of this service with HTTP 403 (FR-1.3).
+
+    Requests without a token, or with a token that does not verify, pass through untouched so the
+    SDK's own middleware answers 401 with the resource metadata hint.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        cfg: GatewayConfig,
+        svc: ServiceConfig,
+        verifier: JwtTokenVerifier,
+        metadata_url: AnyHttpUrl,
+    ) -> None:
+        self.app = app
+        self._cfg = cfg
+        self._svc = svc
+        self._verifier = verifier
+        self._metadata_url = metadata_url
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            err = await self._denied(scope)
+            if err is not None:
+                await self._send_403(send, err)
+                return
+        await self.app(scope, receive, send)
+
+    async def _denied(self, scope: Scope) -> GatewayError | None:
+        header = dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1")
+        scheme, _, credential = header.partition(" ")
+        if scheme.lower() != "bearer" or not credential.strip():
+            return None
+        verified = await self._verifier.verify_token(credential.strip())
+        if verified is None or verified.claims is None:
+            return None
+        try:
+            identity = Identity.from_claims(
+                verified.claims,
+                user_claim=self._cfg.auth.user_claim,
+                groups_claim=self._cfg.auth.groups_claim,
+                chat_id="",
+            )
+            resolve_access(identity, self._svc, self._cfg.limits)
+        except GatewayError as err:
+            return err if err.code is Code.FORBIDDEN_SERVICE else None
+        return None
+
+    async def _send_403(self, send: Send, err: GatewayError) -> None:
+        body = json.dumps(err.to_dict(), ensure_ascii=False).encode()
+        challenge = (
+            'Bearer error="insufficient_scope", error_description="no role for this service", '
+            f'resource_metadata="{self._metadata_url}"'
+        )
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 403,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                    (b"www-authenticate", challenge.encode()),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
 
 
 class ServiceMCPServer(MCPServer[Any]):

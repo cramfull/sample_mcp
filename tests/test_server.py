@@ -102,8 +102,6 @@ async def test_tools_list_and_call_round_trip(cfg: GatewayConfig) -> None:
                 "run_query",
                 "fetch_page",
             }
-            nobody = await _rpc(client, _token(["g-nobody"]), "tools/list", {})
-            assert nobody["result"]["tools"] == []
 
             called = await _rpc(
                 client, _token(["g-viewer"]), "tools/call", {"name": "get_my_permissions", "arguments": {}}
@@ -146,3 +144,77 @@ async def test_unknown_host_header_rejected(cfg: GatewayConfig) -> None:
                 },
             )
             assert r.status_code == 421
+
+
+async def _post(client: httpx.AsyncClient, headers: dict[str, str]) -> httpx.Response:
+    return await client.post(
+        "/svc/svc_demo/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        headers={"Accept": "application/json, text/event-stream", **headers},
+    )
+
+
+async def test_valid_token_without_role_gets_403(cfg: GatewayConfig) -> None:
+    app = build_app(cfg, backends={"svc_demo": demo_backend(), "svc_ora": demo_backend()})
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+            r = await _post(client, {"Authorization": f"Bearer {_token(['g-nobody'])}"})
+            assert r.status_code == 403
+            assert r.json()["error_code"] == "GW_FORBIDDEN_SERVICE"
+            assert r.json()["retryable"] is False
+            challenge = r.headers["www-authenticate"]
+            assert 'error="insufficient_scope"' in challenge and "resource_metadata=" in challenge
+            # the finance group belongs to svc_ora only
+            r = await _post(client, {"Authorization": f"Bearer {_token(['g-finance'])}"})
+            assert r.status_code == 403
+            # a member of the service still gets through
+            r = await _post(client, {"Authorization": f"Bearer {_token(['g-viewer'])}"})
+            assert r.status_code == 200
+
+
+async def test_missing_or_bad_token_still_gets_401(cfg: GatewayConfig) -> None:
+    app = build_app(cfg, backends={"svc_demo": demo_backend(), "svc_ora": demo_backend()})
+    expired = jwt.encode(
+        {
+            "sub": "a",
+            "groups": ["g-nobody"],
+            "aud": "query-gateway",
+            "iss": "http://issuer.test",
+            "exp": int(time.time()) - 3600,
+        },
+        SECRET,
+        algorithm="HS256",
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+            for headers in (
+                {},
+                {"Authorization": "Bearer "},
+                {"Authorization": "Basic abc"},
+                {"Authorization": f"Bearer {expired}"},
+                {"Authorization": "Bearer not.a.jwt"},
+            ):
+                r = await _post(client, headers)
+                assert r.status_code == 401, headers
+
+
+async def test_metrics_endpoint_only_when_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEST_JWT_SECRET", SECRET)
+    monkeypatch.setenv("GATEWAY_CURSOR_SECRET", "c" * 40)
+    logs = {"audit_path": str(tmp_path / "a.jsonl"), "query_log_path": str(tmp_path / "q.jsonl")}
+    for enabled, status in ((False, 404), (True, 200)):
+        cfg = make_config(logging=logs, server={"metrics_enabled": enabled})
+        app = build_app(cfg, backends={"svc_demo": demo_backend(), "svc_ora": demo_backend()})
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+                await _rpc(
+                    client, _token(["g-viewer"]), "tools/call", {"name": "list_schemas", "arguments": {}}
+                )
+                r = await client.get("/metrics")
+                assert r.status_code == status
+                if enabled:
+                    assert 'tool="list_schemas",verdict="ok"' in r.text
+                    assert "alice" not in r.text

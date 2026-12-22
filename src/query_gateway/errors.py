@@ -36,8 +36,10 @@ class Code(StrEnum):
     CONTEXT_REQUIRED = "GW_CONTEXT_REQUIRED"
     RETRY_EXHAUSTED = "GW_RETRY_EXHAUSTED"
     CURSOR_INVALID = "GW_CURSOR_INVALID"
+    RATE_LIMITED = "GW_RATE_LIMITED"
     # backend / db
     BACKEND_UNAVAILABLE = "GW_BACKEND_UNAVAILABLE"
+    BACKEND_BUSY = "GW_BACKEND_BUSY"
     QUERY_TIMEOUT = "GW_QUERY_TIMEOUT"
     DB_PERMISSION_DENIED = "GW_DB_PERMISSION_DENIED"
     DB_SYNTAX_ERROR = "GW_DB_SYNTAX_ERROR"
@@ -62,7 +64,9 @@ _RETRYABLE: dict[Code, bool] = {
     Code.CONTEXT_REQUIRED: True,
     Code.RETRY_EXHAUSTED: False,
     Code.CURSOR_INVALID: False,
+    Code.RATE_LIMITED: False,  # retrying at once only adds load; tell the user to wait
     Code.BACKEND_UNAVAILABLE: False,
+    Code.BACKEND_BUSY: False,  # not the query's fault; must not spend the retry budget
     Code.QUERY_TIMEOUT: True,
     Code.DB_PERMISSION_DENIED: False,
     Code.DB_SYNTAX_ERROR: True,

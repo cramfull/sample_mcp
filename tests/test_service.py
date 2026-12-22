@@ -5,6 +5,7 @@ import json
 import pytest
 
 from query_gateway.errors import Code, GatewayError
+from query_gateway.service import DATA_MARKER
 from tests.conftest import Harness, demo_backend, ident, make_config
 
 GOOD = "SELECT source_id, row_count FROM load_events WHERE dt = '2026-12-23'"
@@ -296,7 +297,7 @@ async def test_page_byte_cap() -> None:
     await h.svc.describe_table(ident(), "svc_demo", "load_events")
     out = await h.svc.run_query(ident(), "svc_demo", GOOD)
     assert "page shortened" in out and "next_page" in out
-    csv_part = out.split("\n\n", 1)[1]
+    csv_part = out.split(DATA_MARKER + "\n", 1)[1]
     assert len(csv_part.encode()) <= 2048
 
 

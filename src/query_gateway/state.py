@@ -1,6 +1,6 @@
-"""Chat-scoped state: described tables and the retry budget (FR-7.3, FR-9.2, FR-9.4).
+"""Chat-scoped state: described tables, the retry budget and call rate (FR-7.3, FR-9, FR-10.3).
 
-`ChatStateStore` is an interface so a shared store (e.g. Redis) can replace the in-memory one
+`ChatStateStore` and `RateLimiter` are interfaces so a shared store (e.g. Redis) can replace the in-memory one
 when the gateway runs with more than one replica (NFR-3).
 """
 
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Protocol
 
@@ -70,3 +71,35 @@ class InMemoryChatStateStore:
         now = self._clock()
         self._described = {k: v for k, v in self._described.items() if v > now}
         self._failures = {k: v for k, v in self._failures.items() if v[1] > now}
+
+
+class RateLimiter(Protocol):
+    def hit(self, key: tuple[str, ...], limit: int, window_seconds: float) -> float | None:
+        """Record one call. Return None if allowed, else the seconds until a call is allowed again."""
+        ...
+
+
+class InMemoryRateLimiter:
+    """Sliding-window limiter (FR-10.3). A rejected call is not recorded, so it does not extend the wait."""
+
+    _PURGE_EVERY = 1000
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._hits: dict[tuple[str, ...], deque[float]] = {}
+        self._calls = 0
+
+    def hit(self, key: tuple[str, ...], limit: int, window_seconds: float) -> float | None:
+        now = self._clock()
+        with self._lock:
+            hits = self._hits.setdefault(key, deque())
+            while hits and hits[0] <= now - window_seconds:
+                hits.popleft()
+            if len(hits) >= limit:
+                return max(hits[0] + window_seconds - now, 0.0)
+            hits.append(now)
+            self._calls += 1
+            if self._calls % self._PURGE_EVERY == 0:
+                self._hits = {k: v for k, v in self._hits.items() if v and v[-1] > now - window_seconds}
+            return None

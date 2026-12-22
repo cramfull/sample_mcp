@@ -75,6 +75,10 @@
 - [ ] 재시도 예산은 **게이트웨이가 셉니다.** 재시도 가능한 코드만 세고(`COUNTS_AGAINST_BUDGET`), 성공하면 초기화, 한도에 닿으면 `GW_RETRY_EXHAUSTED`.
 - [ ] `_call()`의 `except Exception` → `GW_INTERNAL` 변환. 이 처리가 없으면 내부 예외 메시지가 에이전트에게 그대로 갑니다.
 - [ ] 감사 로그는 `finally`에서. 거부된 요청도 반드시 남습니다.
+- [ ] 호출 빈도 제한은 **역할을 정한 뒤**에 검사합니다. 앞에 두면 권한 없는 사용자의 호출이 `GW_RATE_LIMITED`로 보여 원인이 가려집니다.
+- [ ] 뒷단 호출은 서비스별 세마포어(`max_concurrent_queries`)와 `asyncio.wait_for`(`query_timeout_seconds`)로 감쌉니다. 세마포어는 `finally`에서 반드시 놓습니다. 시간 제한이 걸려도 DB 쿼리는 계속 돌 수 있으니 엔진 쪽 시간 제한을 끄지 않습니다.
+- [ ] `GW_RATE_LIMITED`·`GW_BACKEND_BUSY`는 재시도 예산에 세지 않습니다(`retryable=False`라 `COUNTS_AGAINST_BUDGET`에서 자동으로 빠짐).
+- [ ] 뒷단이 쿼리를 거부하면(`BackendError`) 그 쿼리의 테이블 메타데이터 캐시를 지웁니다. guard 거부에서는 지우지 않습니다.
 
 ### 3.4 결과·기록
 
@@ -83,6 +87,8 @@
 - [ ] `errors_map._trim`: DB 오류는 첫 줄 500자까지만.
 - [ ] `full` 기록 수준의 민감 컬럼 마스킹. 이름만 비교하면 `owner_email AS e`로 피할 수 있으므로 guard의 `masked_outputs`를 함께 씁니다.
 - [ ] 뒷단 연결 오류 원문은 서버 로그에만. 에이전트에게는 `GW_BACKEND_UNAVAILABLE`만.
+- [ ] 결과 CSV 바로 앞에 `data:` 표시 줄. `run_query`와 `fetch_page`가 같은 `_render_page`를 쓰므로 한 곳만 고치면 됩니다.
+- [ ] 지표 레이블에 사용자 이름·SQL을 넣지 않습니다. 모르는 서비스 이름은 `unknown`으로.
 
 ### 3.5 운영 환경 쪽 (코드 밖)
 
@@ -168,31 +174,33 @@ print(
 | `services[].tables` | 실제 테이블, 파티션 컬럼·형식, 최대 일수, 민감 컬럼 |
 | `services[].roles` | LDAP 그룹 → 역할, 허용 테이블, 범위 안내(`scope`), 기록 수준 |
 | `services[].backend` | P0 확인 후 `trino_mcp` 또는 `executor`, `url`, `token_env` |
+| `services[].max_concurrent_queries` | 뒷단 연결 풀 크기에 맞춤(기본 5). 복제본마다 따로 셈 |
+| `limits.max_calls_per_minute`, `limits.queue_timeout_seconds`, `limits.query_timeout_seconds` | 호출 빈도(기본 120/분), 뒷단 자리 대기(10초), 실행 시간(60초). 실행 시간은 엔진 설정보다 조금 길게 |
+| `server.metrics_enabled` | 내부망에서 지표를 수집할 때만 `true` |
 | `logging.*` | 로그 경로(나중에 PostgreSQL) |
 
 환경 변수: `GATEWAY_CURSOR_SECRET`(필수), `GATEWAY_DEV_JWT_SECRET`(로컬만), 뒷단 서비스 토큰(`token_env`에 적은 이름), `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL`(Open WebUI 쪽).
 
 ## 7. 옮긴 뒤 점검표
 
-1. [ ] `ruff check`, `mypy src`(가능하면), `pytest -q` — 이 저장소 기준 139개 통과.
+1. [ ] `ruff check`, `mypy src`(가능하면), `pytest -q` — 이 저장소 기준 158개 통과.
 2. [ ] `python -m query_gateway --config <설정>` 기동, 토큰 없이 `POST /svc/<서비스>/mcp` → **401** 이고 `WWW-Authenticate`에 `resource_metadata`가 있음.
 3. [ ] `GET /.well-known/oauth-protected-resource/svc/<서비스>/mcp` → 200, `resource`가 엔드포인트 URL.
    - 실제 호스트 이름으로 호출해 421이 나오면 `server.allowed_hosts`를 확인합니다.
-4. [ ] 회사 IdP 토큰으로 `tools/list` → 역할에 맞는 툴만 보임. 그룹이 없는 사용자는 빈 목록.
+4. [ ] 회사 IdP 토큰으로 `tools/list` → 역할에 맞는 툴만 보임. 그 서비스의 그룹이 없는 사용자는 **HTTP 403**(`GW_FORBIDDEN_SERVICE`).
 5. [ ] `describe_table` 없이 `run_query` → `GW_CONTEXT_REQUIRED`.
 6. [ ] 파티션 조건 없는 쿼리 → `GW_PARTITION_MISSING`, 힌트에 오늘 날짜 예시.
 7. [ ] `DELETE ...` → 읽기 전용 역할이면 `GW_OPERATION_DENIED`(retryable=false).
 8. [ ] 같은 대화에서 3번 실패 → 4번째는 `GW_RETRY_EXHAUSTED`.
 9. [ ] 큰 결과 → `next_page` 커서, 다른 사용자 토큰으로 `fetch_page` → `GW_CURSOR_INVALID`.
 10. [ ] `logs/audit.jsonl`에 토큰이 없고, 거부된 호출도 기록됨.
+11. [ ] 1분에 `max_calls_per_minute`보다 많이 부르면 `GW_RATE_LIMITED`. `metrics_enabled: true`면 `GET /metrics`에 호출 수가 보이고 사용자 이름은 없음.
 
 ## 8. 아직 남은 일 (운영 전 필수)
 
 - P0: txn2/mcp-trino의 사용자 위임(impersonation) 지원 확인 → `backends/trino_mcp.py` 구현 또는 자체 실행기.
 - Oracle 실행기(프록시 인증) 구현.
 - `EXPLAIN (TYPE IO)` 기반 실제 파티션 범위 검사(P2). 지금은 WHERE 정적 분석만 합니다.
-- 서비스 권한이 없을 때 HTTP 403 응답(FR-1.3). 지금은 툴 목록을 비우고 툴 오류 `GW_FORBIDDEN_SERVICE`를 돌려줍니다.
-- 검사 실패 시 메타데이터 캐시 비우기(FR-3.4).
 - 공유 상태 저장소(Redis 등)와 PostgreSQL 기록 저장소 — 여러 인스턴스로 띄우기 전 필수.
 - Open WebUI 필터 함수로 질문·답변 기록(FR-12)과 `chat_id` 연결.
 - 쓰기 연산 승인 흐름(P3).
