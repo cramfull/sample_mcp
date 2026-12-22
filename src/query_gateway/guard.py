@@ -35,6 +35,7 @@ _OPERATION_TYPES: tuple[tuple[type[exp.Expr], Operation], ...] = (
 # Function-name prefixes that can reach outside the query (network, files, PL/SQL packages).
 _FORBIDDEN_FUNCTION_PREFIXES = ("dbms_", "utl_", "sys.", "sys_context", "http", "system.")
 
+_ISO_FORMATS = frozenset({"%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f"})
 _DATE_FORMATS = ("%Y-%m-%d", "%Y%m%d", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S")
 
 
@@ -215,6 +216,14 @@ def _real_sources(scope: Scope) -> list[tuple[str, exp.Table]]:
                 f"table function '{source.sql()[:80]}' is not allowed",
                 hint="Read registered tables only. UNNEST of a column is allowed.",
             )
+        table_alias = source.args.get("alias")
+        if isinstance(table_alias, exp.TableAlias) and table_alias.args.get("columns"):
+            # t(a, b, c) renames columns by position: dt could really be another column.
+            raise GatewayError(
+                Code.STATEMENT_FORBIDDEN,
+                "column aliases on a table (AS t(a, b, ...)) are not allowed",
+                hint="Use a plain table alias (AS t) and rename columns in the SELECT list instead.",
+            )
         out.append((alias.lower(), source))
     return out
 
@@ -255,7 +264,8 @@ def _check_scope(scope: Scope, service: ServiceConfig, access: Access, today: da
     select = scope.expression
     assert isinstance(select, exp.Select)
     sources = _real_sources(scope)
-    single_source = len(scope.sources) == 1
+    # Count only the sources this SELECT reads (earlier CTEs are visible but not selected).
+    single_source = len(scope.selected_sources) == 1
     for alias, table in sources:
         cfg = service.table(_table_key(table, service))
         if cfg is None:  # pragma: no cover - rejected by require_table first
@@ -311,8 +321,16 @@ def _literal_value(node: exp.Expr, partition_type: str) -> date | float | str | 
     elif isinstance(node, exp.Cast) and isinstance(node.this, exp.Literal):
         if node.to.this in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP, exp.DataType.Type.DATETIME):
             literal = node.this
-    elif isinstance(node, exp.StrToDate | exp.TsOrDsToDate) and isinstance(node.this, exp.Literal):
-        literal = node.this
+    elif isinstance(node, exp.DateStrToDate) and isinstance(node.this, exp.Literal):
+        literal = node.this  # Oracle DATE '...'
+    elif isinstance(node, exp.StrToDate | exp.StrToTime | exp.TsOrDsToDate) and isinstance(
+        node.this, exp.Literal
+    ):
+        # TO_DATE / TIMESTAMP '...' / date_parse: only with an ISO format, or the guard would
+        # read '2026-01-02' with 'YYYY-DD-MM' as one day while the engine reads a month.
+        fmt = node.args.get("format")
+        if fmt is None or (isinstance(fmt, exp.Literal) and str(fmt.this) in _ISO_FORMATS):
+            literal = node.this
     if not isinstance(literal, exp.Literal):
         return None
     text = str(literal.this)
@@ -377,7 +395,8 @@ def _check_partition(
         raise GatewayError(
             Code.PARTITION_MISSING,
             f"{cfg.name} requires a condition on partition column '{col}'",
-            hint=f"Add a bounded {ref} condition in the same SELECT that reads {cfg.name}, "
+            hint=f"Add a bounded {ref} condition to the WHERE clause of the same SELECT that reads "
+            f"{cfg.name} (not in JOIN ON, not outside a subquery), "
             f"e.g. WHERE {example}"
             + ("" if single else f" (qualify it with the alias '{alias}' when joining)"),
             details={"table": cfg.name, "partition_column": col},
@@ -392,7 +411,19 @@ def _check_partition(
             Code.PARTITION_UNBOUNDED,
             f"the {col} condition on {cfg.name} must have both a lower and an upper bound",
             hint=f"Use =, IN, BETWEEN or a closed range with literal values on {col}; do not wrap "
-            f"{col} in functions or put it under OR. Example: WHERE {example}",
+            f"{col} in functions, compute dates in SQL, or use OR (use IN for several values). "
+            f"Example: WHERE {example}",
+            details={"table": cfg.name, "partition_column": col},
+        )
+
+    if type(bounds.low) is not type(bounds.high) or (
+        cfg.partition_type == "string" and not isinstance(bounds.low, date) and bounds.low != bounds.high
+    ):
+        # A range of arbitrary strings ('0'..'9') or mixed types cannot be proven narrow.
+        raise GatewayError(
+            Code.PARTITION_UNBOUNDED,
+            f"the {col} range on {cfg.name} cannot be checked",
+            hint=f"Use = or IN with exact {col} values, or a date range like WHERE {example}",
             details={"table": cfg.name, "partition_column": col},
         )
 
@@ -474,6 +505,9 @@ def _example_predicate(col: str, ptype: str, today: date) -> str:
     if ptype == "number":
         return f"{col} = <value>"
     start = today - timedelta(days=6)
+    if ptype == "date":
+        # DATE literals work the same in Trino and Oracle (no NLS-dependent string conversion).
+        return f"{col} BETWEEN DATE '{start.isoformat()}' AND DATE '{today.isoformat()}'"
     return f"{col} BETWEEN '{start.isoformat()}' AND '{today.isoformat()}'"
 
 
@@ -503,7 +537,7 @@ def _masked_outputs(tree: exp.Expr, service: ServiceConfig, tables: list[str]) -
     for col in tree.find_all(exp.Column):
         if id(col) not in in_projection and col.name.lower() in sensitive:
             return None  # used in a subquery, CTE or condition: an alias could carry it out
-    if any(isinstance(n, exp.Star) for n in tree.find_all(exp.Star)):
+    if any(not isinstance(n.parent, exp.Count) for n in tree.find_all(exp.Star)):
         return None
     return frozenset(masked)
 

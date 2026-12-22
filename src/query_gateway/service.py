@@ -276,7 +276,7 @@ class GatewayService:
         qid: str | None = None,
     ) -> str:
         page_size = access.limits.page_size
-        page = stored.rows[offset : offset + page_size]
+        page = [_clip_row(r) for r in stored.rows[offset : offset + page_size]]
         byte_cut = False
         budget = self.cfg.limits.max_page_bytes
         while len(page) > 1 and len(to_csv(stored.columns, page).encode()) > budget:
@@ -445,6 +445,17 @@ class GatewayService:
             except Exception:
                 log.exception("audit write failed")
             _audit_rows.reset(rows_token)
+
+
+_MAX_CELL_CHARS = 2000
+
+
+def _clip_row(row: list[Any]) -> list[Any]:
+    """Cap each cell so one huge value cannot flood the model's context."""
+    return [
+        v[:_MAX_CELL_CHARS] + "...[truncated]" if isinstance(v, str) and len(v) > _MAX_CELL_CHARS else v
+        for v in row
+    ]
 
 
 def _schema_of(key: str) -> str:

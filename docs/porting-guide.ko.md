@@ -60,6 +60,9 @@
 - [ ] 마지막 안전장치: 트리의 **모든** `exp.Table` 노드가 '해석된 실제 테이블' 또는 'CTE 참조'여야 합니다. 둘 다 아니면 거부.
 - [ ] 테이블 함수(`TABLE(query(...))`, `exp.Table.this`가 Identifier가 아님)는 거부. 커넥터를 통해 임의 원격 조회가 가능합니다.
 - [ ] 파티션 컬럼은 **그 테이블의 별칭으로 한정된 것**만 인정하고, 한정자 없는 컬럼은 소스가 하나일 때만 인정합니다. `table.name`도 받아 주면 self-join 한쪽이 무제한이 됩니다.
+- [ ] `AS t(a, b, ...)`처럼 테이블 별칭에 컬럼 목록을 붙이는 형태는 거부. 위치로 컬럼 이름이 바뀌어 `t.dt`가 실제로는 다른 컬럼일 수 있습니다.
+- [ ] 소스 개수는 `scope.selected_sources`로 셉니다. `scope.sources`는 앞에서 정의된 CTE까지 포함해 정상 쿼리를 막습니다.
+- [ ] `TO_DATE`·`date_parse`는 형식이 ISO일 때만 경계로 인정.
 - [ ] 경계 값은 **허용 목록**(리터럴, `DATE '...'`/CAST, `TO_DATE(리터럴)`)만. "식 안의 첫 리터럴"을 쓰면 `DATE 'x' - INTERVAL '9999' DAY`가 하루짜리로 계산됩니다.
 - [ ] 파티션 범위는 **AND로 연결된 조건만** 인정합니다. OR 아래 조건, 함수로 감싼 컬럼, 리터럴이 아닌 값은 범위가 아닙니다. 이 규칙을 느슨하게 하면 `dt > '2000-01-01'` 같은 전체 스캔이 통과합니다.
 - [ ] 쓰기 연산은 권한이 있어도 `run_query`에서 실행하지 않습니다(승인 흐름 전까지).
@@ -146,6 +149,7 @@ print(
 | 한정 함수 호출 | `exp.Dot`의 `expression`이 `exp.Func` | 다른 노드면 그 이름으로 |
 | 스코프 해석 | `sqlglot.optimizer.scope.traverse_scope`, `Scope.sources`(별칭 → `exp.Table` 또는 `Scope`) | 이 함수가 없으면 guard를 옮기지 말고 버전을 맞춥니다. 보안의 핵심입니다 |
 | 테이블 함수 | `TABLE(...)`이 `exp.Table(this=Anonymous)` | 노드 모양 확인 후 `_real_sources`의 판정 수정 |
+| Oracle 날짜 리터럴 | `DATE '...'` → `DateStrToDate`, `TIMESTAMP '...'` → `StrToTime(format=...)`, `TO_DATE` → `StrToDate(format=...)` | 노드 이름이 다르면 `_literal_value`에 추가. 빠지면 Oracle의 정상 쿼리가 모두 UNBOUNDED |
 | `DATE '...'` | `Cast(Literal)` → `_literal_value`가 안쪽 리터럴을 찾음 | 그대로 |
 | `TO_DATE(...)` | `StrToDate(Literal, format)` → 첫 리터럴 사용 | 그대로 |
 
@@ -170,7 +174,7 @@ print(
 
 ## 7. 옮긴 뒤 점검표
 
-1. [ ] `ruff check`, `mypy src`(가능하면), `pytest -q` — 이 저장소 기준 121개 통과.
+1. [ ] `ruff check`, `mypy src`(가능하면), `pytest -q` — 이 저장소 기준 139개 통과.
 2. [ ] `python -m query_gateway --config <설정>` 기동, 토큰 없이 `POST /svc/<서비스>/mcp` → **401** 이고 `WWW-Authenticate`에 `resource_metadata`가 있음.
 3. [ ] `GET /.well-known/oauth-protected-resource/svc/<서비스>/mcp` → 200, `resource`가 엔드포인트 URL.
    - 실제 호스트 이름으로 호출해 421이 나오면 `server.allowed_hosts`를 확인합니다.

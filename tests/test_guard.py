@@ -129,7 +129,7 @@ def test_table_key_for_defaults() -> None:
 def test_partition_missing_has_example_hint() -> None:
     err = rejected("SELECT source_id FROM load_events")
     assert err.code is Code.PARTITION_MISSING and err.retryable
-    assert "dt BETWEEN '2026-12-17' AND '2026-12-23'" in err.hint
+    assert "dt BETWEEN DATE '2026-12-17' AND DATE '2026-12-23'" in err.hint
 
 
 def test_open_range_rejected() -> None:
@@ -338,3 +338,77 @@ def test_second_statement_after_comment() -> None:
     assert rejected(sql).code is Code.MULTI_STATEMENT
     commented = GOOD + " /* ; DELETE FROM load_events */"
     assert check_query(commented, ANALYST, today=TODAY).tables == ["iceberg.demo.load_events"]
+
+
+# --- regression: second review ----------------------------------------------------
+
+
+def test_table_column_alias_list_rejected() -> None:
+    sql = "SELECT t.source_id FROM load_events AS t(d0, source_id, row_count, dt) WHERE t.dt = '2026-12-23'"
+    assert rejected(sql).code is Code.STATEMENT_FORBIDDEN
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH a AS (SELECT source_id FROM sources) SELECT source_id FROM load_events WHERE dt = '2026-12-23'",
+        "WITH a AS (SELECT source_id FROM load_events WHERE dt = '2026-12-23'), "
+        "b AS (SELECT source_id FROM load_events WHERE dt = '2026-12-22') "
+        "SELECT source_id FROM a UNION ALL SELECT source_id FROM b",
+    ],
+)
+def test_common_cte_queries_pass(sql: str) -> None:
+    check_query(sql, ANALYST, today=TODAY)
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "settle_date = DATE '2026-12-23'",
+        "settle_date >= TIMESTAMP '2026-12-01 00:00:00' AND settle_date < TIMESTAMP '2026-12-08 00:00:00'",
+        "settle_date BETWEEN TO_DATE('2026-12-01', 'YYYY-MM-DD') AND TO_DATE('2026-12-07', 'YYYY-MM-DD')",
+    ],
+)
+def test_oracle_date_literals_are_bounds(where: str) -> None:
+    check_query(f"SELECT amount FROM settlements WHERE {where}", ORACLE, today=TODAY)
+
+
+def test_non_iso_date_format_not_trusted() -> None:
+    sql = (
+        "SELECT amount FROM settlements WHERE settle_date >= TO_DATE('2026-01-01','YYYY-DD-MM') "
+        "AND settle_date < TO_DATE('2026-01-12','YYYY-DD-MM')"
+    )
+    assert rejected(sql, ORACLE).code is Code.PARTITION_UNBOUNDED
+
+
+def test_count_star_does_not_mask_everything() -> None:
+    sql = "SELECT source_id, count(*) AS n FROM load_events WHERE dt = '2026-12-23' GROUP BY source_id"
+    assert check_query(sql, ANALYST, today=TODAY).masked_outputs == frozenset()
+
+
+def test_partition_hint_mentions_where_clause() -> None:
+    sql = (
+        "SELECT e.source_id FROM load_events e JOIN sources s "
+        "ON e.source_id = s.source_id AND e.dt = '2026-12-23'"
+    )
+    err = rejected(sql)
+    assert err.code is Code.PARTITION_MISSING and "WHERE clause" in err.hint
+
+
+@pytest.mark.parametrize(
+    ("where", "ok"),
+    [
+        ("ymd >= '0' AND ymd <= '9'", False),
+        ("ymd >= '2000-01-01' AND ymd <= 'zzzz'", False),
+        ("ymd IN ('20261201', '20261202')", True),
+        ("ymd = 'latest'", True),
+        ("ymd BETWEEN '20261201' AND '20261205'", True),
+        ("ymd BETWEEN '20260101' AND '20261205'", False),
+    ],
+)
+def test_string_partition_ranges(where: str, ok: bool) -> None:
+    sql = f"SELECT x FROM raw_logs WHERE {where}"
+    if ok:
+        check_query(sql, ANALYST, today=TODAY)
+    else:
+        assert rejected(sql).code in (Code.PARTITION_UNBOUNDED, Code.PARTITION_RANGE_TOO_WIDE)

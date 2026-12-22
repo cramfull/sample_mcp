@@ -575,5 +575,13 @@
 | 뒷단 오류 | 연결 오류 원문은 서버 로그에만, 에이전트에는 `GW_BACKEND_UNAVAILABLE` | S-35 | `test_backend_error_hides_raw_text` |
 | 토큰 | jwks 모드는 비대칭 알고리즘만, decode의 모든 예외는 401 | S-04 | `test_jwks_mode_rejects_symmetric_algorithms`, `test_unexpected_decode_error_is_rejection` |
 | HTTP | 허용 안 된 Host는 421. 토큰 → `tools/list` → `tools/call` 왕복, 역할별 툴 필터, 인자로 신원 주입 무시 | S-08, S-09, S-39 | `test_tools_list_and_call_round_trip`, `test_unknown_host_header_rejected` |
+| 재리뷰 1 | `AS t(a, b, ...)` 컬럼 별칭 거부 | S-11, S-36 | `test_table_column_alias_list_rejected` |
+| 재리뷰 2 | 앞에서 정의된 CTE가 있어도 정상 쿼리 통과(오탐 수정) | S-10 | `test_common_cte_queries_pass` |
+| 재리뷰 3 | Oracle `DATE '...'`, `TIMESTAMP '...'`를 경계로 인정, 힌트 예시는 `DATE '...'` | S-20 | `test_oracle_date_literals_are_bounds` |
+| 재리뷰 4 | `TO_DATE(..., 'YYYY-DD-MM')`처럼 ISO가 아닌 형식은 경계로 불인정 | S-15 | `test_non_iso_date_format_not_trusted` |
+| 문자열 파티션 | `'0'`~`'9'` 같은 범위 거부, `=`/`IN`/날짜 형식 범위만 | S-12 | `test_string_partition_ranges` |
+| 큰 셀 | 셀당 2000자 초과분은 `...[truncated]` | S-27, S-31 | `test_huge_cell_is_clipped` |
+| 마스킹 | `count(*)`만으로 전체 마스킹하지 않음 | S-36 | `test_count_star_does_not_mask_everything` |
+| 힌트 | 파티션 조건은 WHERE에 두라고 안내(JOIN ON 불인정) | S-11 | `test_partition_hint_mentions_where_clause` |
 
 아직 남은 항목: F-4(서비스 권한 없음 → HTTP 403), F-6(검사 실패 시 캐시 비우기), F-10(데이터 속 지시문 방어는 안내문 수준 — 모델 평가 세트 필요), S-17(주석 속 두 번째 문장)·S-31 전용 테스트, UTC/KST 날짜 경계 테스트.

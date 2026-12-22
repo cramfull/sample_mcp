@@ -42,7 +42,7 @@ async def test_unknown_service(harness: Harness) -> None:
 async def test_list_tables_respects_role(harness: Harness) -> None:
     analyst = await harness.svc.list_tables(ident(), "svc_demo")
     viewer = await harness.svc.list_tables(ident("g-viewer"), "svc_demo")
-    assert len(analyst["tables"]) == 3
+    assert len(analyst["tables"]) == 4
     assert [t["table"] for t in viewer["tables"]] == ["iceberg.demo.load_events"]
     assert viewer["scope"]
 
@@ -322,3 +322,12 @@ async def test_today_uses_service_timezone() -> None:
     )
     out = await svc.get_my_permissions(ident(), "svc_demo")
     assert out["today"] == "2026-12-23"
+
+
+async def test_huge_cell_is_clipped() -> None:
+    backend = demo_backend(rows=1)
+    backend.rows["iceberg.demo.load_events"] = [["2026-12-23", "x" * 50_000, 1, "e"]]
+    h = Harness(make_config(), backend)
+    await h.svc.describe_table(ident(), "svc_demo", "load_events")
+    out = await h.svc.run_query(ident(), "svc_demo", GOOD)
+    assert "...[truncated]" in out and len(out) < 5000

@@ -47,6 +47,12 @@ def make_config(**overrides: Any) -> GatewayConfig:
                         "allow_select_star": True,
                     },
                     {"name": "iceberg.other.secret_table", "description": "not for viewers"},
+                    {
+                        "name": "iceberg.demo.raw_logs",
+                        "description": "raw logs partitioned by a yyyymmdd string",
+                        "partition_column": "ymd",
+                        "partition_type": "string",
+                    },
                 ],
                 "roles": [
                     {

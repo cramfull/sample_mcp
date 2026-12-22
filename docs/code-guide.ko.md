@@ -83,16 +83,16 @@ Open WebUI ──(Bearer JWT, x-openwebui-chat-id)──▶ server.py  (서비�
 2. **연산 분류** `_classify`: AST 최상위 노드 종류로 판단. `Select`/`Union` 등 → SELECT, `Insert/Update/Delete/Merge` → 해당 연산, `Create/Drop/Alter/TruncateTable` → DDL. **그 밖의 모든 것**(`SET SESSION`, `EXPLAIN`, `CALL`, `GRANT`, `USE`, `SHOW`, Oracle `ALTER SESSION` 등 `Command`)은 `GW_STATEMENT_FORBIDDEN`.
 3. **쓰기 차단**: SELECT가 아니면 먼저 역할 권한을 확인(`GW_OPERATION_DENIED`)하고, 권한이 있어도 `run_query`로는 실행하지 않습니다(`GW_STATEMENT_FORBIDDEN`, 승인 흐름은 P3).
 4. **위험 구문** `_reject_dangerous_constructs`: `SELECT ... INTO`, `FOR UPDATE`, 패키지·스키마로 한정한 함수 호출(`utl_http.request(...)`, `dbms_lock.sleep(...)`), 이름이 `dbms_`, `utl_`, `http` 등으로 시작하는 함수. `WITH RECURSIVE`도 거부합니다.
-5. **스코프 해석과 테이블 추출** `_scopes`, `_referenced_tables`: `sqlglot.optimizer.scope.traverse_scope`로 SELECT 스코프마다 FROM/JOIN 소스가 **실제 테이블인지, 그 스코프에서 보이는 CTE·서브쿼리인지** 판정합니다. 그래서 안쪽 스코프의 CTE 이름이 바깥의 실제 테이블을 가리지 못하고, 뒤에 정의된 CTE 이름은 앞 CTE 안에서 실제 테이블로 취급됩니다. `TABLE(query(...))` 같은 테이블 함수는 거부합니다(UNNEST는 허용). 마지막으로 **트리의 모든 테이블 노드**가 '해석된 실제 테이블'이거나 'CTE 참조'인지 확인하고, 아니면 거부합니다(fail closed). `_table_key`가 카탈로그·스키마 기본값을 채워 `iceberg.demo.load_events` 같은 키로 정규화합니다(Oracle은 `스키마.테이블`).
+5. **스코프 해석과 테이블 추출** `_scopes`, `_referenced_tables`: `sqlglot.optimizer.scope.traverse_scope`로 SELECT 스코프마다 FROM/JOIN 소스가 **실제 테이블인지, 그 스코프에서 보이는 CTE·서브쿼리인지** 판정합니다. 그래서 안쪽 스코프의 CTE 이름이 바깥의 실제 테이블을 가리지 못하고, 뒤에 정의된 CTE 이름은 앞 CTE 안에서 실제 테이블로 취급됩니다. `TABLE(query(...))` 같은 테이블 함수와, 컬럼 이름을 위치로 바꾸는 별칭 `AS t(a, b, ...)`는 거부합니다(UNNEST는 허용). 마지막으로 **트리의 모든 테이블 노드**가 '해석된 실제 테이블'이거나 'CTE 참조'인지 확인하고, 아니면 거부합니다(fail closed). `_table_key`가 카탈로그·스키마 기본값을 채워 `iceberg.demo.load_events` 같은 키로 정규화합니다(Oracle은 `스키마.테이블`).
 6. **스코프마다 검사** `_check_scope`: 각 SELECT 스코프가 직접 읽는 실제 테이블마다
    - `SELECT *` 금지(`allow_select_star`가 아닌 테이블). `count(*)`는 해당 없음.
-   - 파티션 컬럼 판정 `_is_partition_column`: **그 테이블의 별칭으로 한정된 컬럼**만 인정합니다(별칭이 없으면 테이블 이름이 별칭). 한정자 없는 컬럼은 소스가 하나뿐인 스코프에서만 인정합니다. 그래서 self-join에서 한쪽만 조건을 걸어도 다른 쪽은 통과하지 못합니다.
-   - 파티션 조건 `_check_partition`: 같은 SELECT의 WHERE에 파티션 컬럼이 아예 없으면 `GW_PARTITION_MISSING`. AND로 연결된 조건만 모아 하한·상한을 구하고(`=`, `IN`, `BETWEEN`, `>=`, `>`, `<=`, `<`), 둘 중 하나라도 없으면 `GW_PARTITION_UNBOUNDED`. **OR 아래 조건, 함수로 감싼 컬럼, 리터럴이 아닌 값은 범위로 인정하지 않습니다.** 하한이 상한보다 뒤면 `GW_PARTITION_UNBOUNDED`. 날짜 범위가 최대 일수를 넘으면 `GW_PARTITION_RANGE_TOO_WIDE`(상한이 `<`면 그날은 빼고 계산).
-   - 값 해석 `_literal_value`(**허용 목록**): 문자열·숫자 리터럴, `DATE '...'`/`CAST('...' AS DATE|TIMESTAMP)`, `TO_DATE('...', 'fmt')`만 값으로 읽습니다. `+ INTERVAL`, `date_add(...)`, `current_date` 같은 계산식은 게이트웨이가 범위를 증명할 수 없으므로 **경계로 인정하지 않습니다**(→ UNBOUNDED). 에이전트는 `get_my_permissions`의 `today`로 날짜를 계산해 리터럴로 써야 합니다.
-   - 힌트에 서비스 시간대 기준 오늘 날짜로 만든 예시(`dt BETWEEN '<7일 전>' AND '<오늘>'`)를 넣습니다.
+   - 파티션 컬럼 판정 `_is_partition_column`: **그 테이블의 별칭으로 한정된 컬럼**만 인정합니다(별칭이 없으면 테이블 이름이 별칭). 한정자 없는 컬럼은 그 SELECT가 FROM/JOIN으로 **실제로 읽는** 소스가 하나일 때만 인정합니다(`scope.selected_sources`; 앞에서 정의된 CTE는 세지 않음). 그래서 self-join에서 한쪽만 조건을 걸어도 다른 쪽은 통과하지 못합니다.
+   - 파티션 조건 `_check_partition`: 같은 SELECT의 WHERE에 파티션 컬럼이 아예 없으면 `GW_PARTITION_MISSING`. AND로 연결된 조건만 모아 하한·상한을 구하고(`=`, `IN`, `BETWEEN`, `>=`, `>`, `<=`, `<`), 둘 중 하나라도 없으면 `GW_PARTITION_UNBOUNDED`. **OR 아래 조건, 함수로 감싼 컬럼, 리터럴이 아닌 값은 범위로 인정하지 않습니다.** 하한이 상한보다 뒤거나, 두 경계의 종류가 다르거나, `string` 형식 파티션에서 날짜로 읽히지 않는 문자열 범위(`'0'`~`'9'`)이면 `GW_PARTITION_UNBOUNDED`(문자열 파티션은 `=`/`IN` 또는 날짜 형식 범위만). 날짜 범위가 최대 일수를 넘으면 `GW_PARTITION_RANGE_TOO_WIDE`(상한이 `<`면 그날은 빼고 계산).
+   - 값 해석 `_literal_value`(**허용 목록**): 문자열·숫자 리터럴, `DATE '...'`/`TIMESTAMP '...'`/`CAST('...' AS DATE|TIMESTAMP)`(Oracle에서는 `DateStrToDate`·`StrToTime` 노드), `TO_DATE('...', 'YYYY-MM-DD')`만 값으로 읽습니다. `TO_DATE`·`date_parse`는 **ISO 형식일 때만** 인정합니다(`'YYYY-DD-MM'` 같은 형식이면 게이트웨이와 엔진이 날짜를 다르게 읽어 기간 상한을 피할 수 있음). `+ INTERVAL`, `date_add(...)`, `current_date` 같은 계산식은 게이트웨이가 범위를 증명할 수 없으므로 **경계로 인정하지 않습니다**(→ UNBOUNDED). 에이전트는 `get_my_permissions`의 `today`로 날짜를 계산해 리터럴로 써야 합니다.
+   - 힌트에 서비스 시간대 기준 오늘 날짜로 만든 예시(`dt BETWEEN DATE '<7일 전>' AND DATE '<오늘>'`)를 넣습니다. `DATE` 리터럴은 Trino와 Oracle에서 같게 동작합니다(Oracle 문자열 날짜는 NLS 설정에 따라 ORA-01861이 날 수 있음). 조건은 **같은 SELECT의 WHERE**에 있어야 하며 JOIN ON이나 바깥 쿼리의 조건은 인정하지 않습니다(fail closed).
 7. **행 제한** `_apply_row_limit`: LIMIT/FETCH가 없거나 상한보다 크면 `max_rows + 1`로 바꿉니다. 1행을 더 가져와 "잘렸는지"를 알 수 있게 하기 위함입니다. Oracle은 `FETCH FIRST n ROWS ONLY`로 생성됩니다.
 
-8. **민감 컬럼 위치** `_masked_outputs`: 최상위 SELECT의 몇 번째 결과 컬럼이 민감 컬럼에서 나왔는지 계산합니다(별칭을 붙여도 추적). 민감 컬럼이 서브쿼리·조건 등 다른 곳에 쓰였거나 `*`가 있으면 `None`(= 표본 전체 마스킹)을 돌려줍니다.
+8. **민감 컬럼 위치** `_masked_outputs`: 최상위 SELECT의 몇 번째 결과 컬럼이 민감 컬럼에서 나왔는지 계산합니다(별칭을 붙여도 추적). 민감 컬럼이 서브쿼리·조건 등 다른 곳에 쓰였거나 `*`가 있으면(`count(*)`는 제외) `None`(= 표본 전체 마스킹)을 돌려줍니다.
 
 `table_key_for(name, service)`는 `describe_table`의 인자(사용자가 준 테이블 이름)를 같은 규칙으로 정규화합니다.
 
@@ -101,7 +101,7 @@ Open WebUI ──(Bearer JWT, x-openwebui-chat-id)──▶ server.py  (서비�
 `ChatStateStore` 프로토콜과 메모리 구현 `InMemoryChatStateStore`. 키는 `(사용자, chat_id)`.
 
 - `mark_described/undescribed`: `describe_table`로 확인한 테이블을 TTL(기본 30분) 동안 기억. `run_query`·`validate_query`는 확인 안 한 테이블이 있으면 `GW_CONTEXT_REQUIRED`.
-- `failures/record_failure/reset_failures`: 재시도 예산. 성공하면 0으로. 사용자 단위 버킷(`__user_hourly__`, 1시간)도 같은 저장소에 둡니다.
+- `failures/record_failure/reset_failures`: 재시도 예산. 성공하면 0으로. 사용자 단위 버킷(`__user_hourly__`)도 같은 저장소에 둡니다. 이 버킷의 TTL(1시간)은 실패할 때마다 다시 늘어나는 슬라이딩 방식이라, 마지막 실패 후 1시간이 지나야 0이 됩니다.
 - 쓰기 1000번마다 만료 항목을 정리해, chat id를 바꿔 가며 호출해도 메모리가 계속 늘지 않습니다.
 
 여러 인스턴스로 띄우면 Redis 같은 공유 저장소 구현으로 바꿔야 합니다(인터페이스는 그대로).
@@ -157,7 +157,7 @@ backend.execute(sql, user, max_rows+1) ──BackendError──▶ errors_map
 출력(`_render_page`) 형식:
 
 ```text
-ok: showing 1-100 of 1000+ rows
+ok: showing 1-100 of 1000+ rows                       (셀 하나가 2000자를 넘으면 '...[truncated]'로 자름)
 truncated: the result had more than 1000 rows; only the first 1000 are available
 note: page shortened to stay under 65536 bytes        (페이지 바이트 상한에 걸렸을 때만)
 next_page: <서명된 커서>
