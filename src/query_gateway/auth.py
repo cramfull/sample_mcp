@@ -61,7 +61,7 @@ class JwtTokenVerifier:
     async def verify_token(self, token: str) -> AccessToken | None:
         try:
             claims = self.decode(token)
-        except jwt.PyJWTError as exc:
+        except Exception as exc:  # any failure, including JWKS fetch or key-type errors, means 401
             # Do not log the token itself.
             log.info("token rejected: %s", type(exc).__name__)
             return None

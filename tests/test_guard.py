@@ -43,8 +43,8 @@ def test_trailing_semicolon_is_fine() -> None:
 
 
 def test_parse_error_is_retryable() -> None:
-    err = rejected("SELEC source_id FRM load_events")
-    assert err.code in (Code.SQL_PARSE_ERROR, Code.STATEMENT_FORBIDDEN)
+    err = rejected("SELECT source_id FROM load_events WHERE (dt = '2026-12-23'")
+    assert err.code is Code.SQL_PARSE_ERROR and err.retryable
 
 
 def test_empty_sql() -> None:
@@ -190,6 +190,8 @@ def test_join_requires_partition_for_each_partitioned_table() -> None:
         "WHERE e.dt = '2026-12-23'"
     )
     check_query(sql, ANALYST, today=TODAY)
+    unbounded = sql.replace("e.dt", "s.dt")  # the condition must target the partitioned table's alias
+    assert rejected(unbounded).code is Code.PARTITION_MISSING
 
 
 def test_union_each_branch_checked() -> None:
@@ -243,3 +245,96 @@ def test_large_limit_lowered() -> None:
 def test_role_limit_override() -> None:
     r = check_query(GOOD, VIEWER, today=TODAY)
     assert "LIMIT 6" in r.sql
+
+
+# --- regression: review findings (B1-B4) ----------------------------------------
+
+
+def test_cte_in_inner_scope_does_not_hide_outer_table() -> None:
+    sql = (
+        "SELECT p.x FROM payroll p CROSS JOIN "
+        "(WITH payroll AS (SELECT source_id FROM sources) SELECT source_id FROM payroll) s"
+    )
+    err = rejected(sql)
+    assert err.code is Code.TABLE_NOT_ALLOWED and err.details["table"] == "iceberg.demo.payroll"
+
+
+def test_cte_in_inner_scope_does_not_skip_partition_check() -> None:
+    sql = (
+        "SELECT source_id FROM load_events CROSS JOIN (WITH load_events AS "
+        "(SELECT source_id FROM iceberg.demo.load_events WHERE dt = '2026-12-01') "
+        "SELECT source_id FROM load_events) s"
+    )
+    assert rejected(sql).code is Code.PARTITION_MISSING
+
+
+def test_later_cte_name_is_a_real_table_inside_earlier_cte() -> None:
+    sql = "WITH a AS (SELECT x FROM payroll), payroll AS (SELECT 1 AS x) SELECT x FROM a"
+    assert rejected(sql).code is Code.TABLE_NOT_ALLOWED
+
+
+def test_recursive_cte_rejected() -> None:
+    sql = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r"
+    assert rejected(sql).code in (Code.STATEMENT_FORBIDDEN, Code.TABLE_NOT_ALLOWED)
+
+
+def test_self_join_needs_bound_on_each_alias() -> None:
+    sql = (
+        "SELECT a.source_id FROM load_events a CROSS JOIN load_events AS load_events "
+        "WHERE load_events.dt = '2026-12-01'"
+    )
+    assert rejected(sql).code is Code.PARTITION_MISSING
+
+
+def test_unqualified_partition_column_with_two_sources_rejected() -> None:
+    sql = (
+        "SELECT e.source_id FROM load_events e JOIN sources s ON e.source_id = s.source_id "
+        "WHERE dt = '2026-12-01'"
+    )
+    err = rejected(sql)
+    assert err.code is Code.PARTITION_MISSING and "alias 'e'" in err.hint
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "dt >= date_add('day', -10000, DATE '2026-12-01') AND dt <= DATE '2026-12-01'",
+        "dt BETWEEN DATE '2026-12-01' - INTERVAL '9999' DAY AND DATE '2026-12-01'",
+        "dt BETWEEN DATE '2026-01-01' AND DATE '2026-01-01' + INTERVAL '400' DAY",
+        "dt >= current_date - INTERVAL '1' DAY AND dt <= current_date",
+    ],
+)
+def test_computed_bounds_are_not_trusted(where: str) -> None:
+    assert rejected(f"SELECT source_id FROM load_events WHERE {where}").code is Code.PARTITION_UNBOUNDED
+
+
+def test_inverted_range_rejected() -> None:
+    sql = "SELECT source_id FROM load_events WHERE dt >= '2026-12-31' AND dt <= '2026-12-01'"
+    assert rejected(sql).code is Code.PARTITION_UNBOUNDED
+
+
+def test_table_function_rejected() -> None:
+    sql = "SELECT x.a FROM sources CROSS JOIN TABLE(query(query => 'select * from secret')) x"
+    assert rejected(sql).code is Code.STATEMENT_FORBIDDEN
+
+
+def test_unnest_allowed() -> None:
+    sql = "SELECT s.source_id, u.v FROM sources s CROSS JOIN UNNEST(ARRAY[1, 2]) AS u(v)"
+    check_query(sql, ANALYST, today=TODAY)
+
+
+def test_sensitive_output_positions() -> None:
+    base = "FROM load_events WHERE dt = '2026-12-23'"
+    assert check_query(f"SELECT source_id, owner_email AS e {base}", ANALYST, today=TODAY).masked_outputs == {
+        1
+    }
+    assert check_query(f"SELECT source_id {base}", ANALYST, today=TODAY).masked_outputs == frozenset()
+    sub = f"SELECT e FROM (SELECT owner_email AS e {base}) t"
+    assert check_query(sub, ANALYST, today=TODAY).masked_outputs is None
+
+
+def test_second_statement_after_comment() -> None:
+    sql = GOOD + " -- note\n; DELETE FROM load_events WHERE dt = '2026-12-01'"
+    assert rejected(sql).code is Code.MULTI_STATEMENT
+    commented = GOOD + " /* ; DELETE FROM load_events */"
+    assert check_query(commented, ANALYST, today=TODAY).tables == ["iceberg.demo.load_events"]

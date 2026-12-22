@@ -71,7 +71,10 @@ _RETRYABLE: dict[Code, bool] = {
 }
 
 # Error codes that count against the per-chat retry budget (query-fix loop failures).
-COUNTS_AGAINST_BUDGET: frozenset[Code] = frozenset(c for c, r in _RETRYABLE.items() if r)
+# CONTEXT_REQUIRED is a flow correction (call describe_table first), not a failed query.
+COUNTS_AGAINST_BUDGET: frozenset[Code] = frozenset(
+    c for c, r in _RETRYABLE.items() if r and c is not Code.CONTEXT_REQUIRED
+)
 
 
 @dataclass

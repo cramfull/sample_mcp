@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from datetime import date, datetime
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
@@ -26,6 +27,8 @@ from query_gateway.results import CursorCodec, ResultCache, StoredResult, to_csv
 from query_gateway.state import ChatStateStore
 
 log = logging.getLogger(__name__)
+_USER_BUCKET = "__user_hourly__"  # retry-budget key across all chats of one user
+_audit_rows: ContextVar[int | None] = ContextVar("audit_rows", default=None)
 T = TypeVar("T")
 
 
@@ -52,7 +55,7 @@ class GatewayService:
         self.results = results
         self._now = now
         self._monotonic = monotonic
-        self._meta_cache: dict[tuple[str, str], tuple[float, TableInfo]] = {}
+        self._meta_cache: dict[tuple[str, str, str], tuple[float, TableInfo]] = {}
 
     # ------------------------------------------------------------------ tools
 
@@ -158,8 +161,15 @@ class GatewayService:
     async def run_query(self, identity: Identity, service: str, sql: str) -> str:
         async def run(access: Access) -> str:
             max_attempts = access.limits.max_attempts
-            if self.state.failures(identity.user, identity.chat_id) >= max_attempts:
+            hourly = self.cfg.limits.max_failures_per_hour
+            if self.state.failures(identity.user, _USER_BUCKET) >= hourly:
                 raise GatewayError(
+                    Code.RETRY_EXHAUSTED,
+                    f"too many failed queries in the last hour (limit {hourly})",
+                    hint="Stop retrying. Tell the user to try again later or ask for help with the query.",
+                )
+            if self.state.failures(identity.user, identity.chat_id) >= max_attempts:
+                exhausted = GatewayError(
                     Code.RETRY_EXHAUSTED,
                     f"run_query failed {max_attempts} times in this chat",
                     hint="Stop retrying. Explain to the user why the query could not be run and what they "
@@ -167,6 +177,8 @@ class GatewayService:
                     attempt=max_attempts,
                     max_attempts=max_attempts,
                 )
+                self._log_query(access, identity, "run_query", "rejected", sql, err=exhausted)
+                raise exhausted
             try:
                 checked = self._guard(access, identity, sql)
                 backend = self.backends[access.service.name]
@@ -188,14 +200,30 @@ class GatewayService:
             rows = qr.rows[: access.limits.max_rows]
             truncated = len(qr.rows) > access.limits.max_rows
             stored = StoredResult(columns=qr.columns, rows=rows, total=len(rows), truncated=truncated)
-            self._log_query(access, identity, "run_query", "ok", checked.sql, columns=qr.columns, rows=rows)
+            self._log_query(
+                access,
+                identity,
+                "run_query",
+                "ok",
+                checked.sql,
+                columns=qr.columns,
+                rows=rows,
+                masked=checked.masked_outputs,
+            )
+            _audit_rows.set(len(rows))
             return self._render_page(access, identity, stored, offset=0, notes=checked.notes)
 
         return await self._call("run_query", identity, service, run, sql=sql)
 
     async def fetch_page(self, identity: Identity, service: str, cursor: str) -> str:
         async def run(access: Access) -> str:
-            qid, offset = self.cursors.decode(cursor, user=identity.user, chat_id=identity.chat_id)
+            qid, offset = self.cursors.decode(
+                cursor,
+                user=identity.user,
+                chat_id=identity.chat_id,
+                service=access.service.name,
+                role=access.role.name,
+            )
             stored = self.results.get(qid)
             if stored is None:
                 raise GatewayError(
@@ -203,6 +231,7 @@ class GatewayService:
                     "the result behind this cursor has expired",
                     hint="Run the query again with run_query.",
                 )
+            _audit_rows.set(min(access.limits.page_size, max(stored.total - offset, 0)))
             return self._render_page(access, identity, stored, offset=offset, notes=[], qid=qid)
 
         return await self._call("fetch_page", identity, service, run)
@@ -227,6 +256,7 @@ class GatewayService:
         count = self.state.record_failure(
             identity.user, identity.chat_id, self.cfg.limits.context_ttl_seconds
         )
+        self.state.record_failure(identity.user, _USER_BUCKET, 3600)
         err.attempt, err.max_attempts = count, max_attempts
         if count >= max_attempts:
             err.retryable = False
@@ -247,18 +277,32 @@ class GatewayService:
     ) -> str:
         page_size = access.limits.page_size
         page = stored.rows[offset : offset + page_size]
+        byte_cut = False
+        budget = self.cfg.limits.max_page_bytes
+        while len(page) > 1 and len(to_csv(stored.columns, page).encode()) > budget:
+            page = page[: len(page) // 2]  # keep at least one row so paging always advances
+            byte_cut = True
         end = offset + len(page)
         lines = []
         if stored.total == 0:
             lines.append("ok: 0 rows")
         else:
-            more = " (more rows existed; the row cap was reached)" if stored.truncated else ""
-            lines.append(f"ok: {stored.total} rows{more}, showing {offset + 1}-{end}")
+            total = f"{stored.total}+" if stored.truncated else str(stored.total)
+            lines.append(f"ok: showing {offset + 1}-{end} of {total} rows")
+            if stored.truncated:
+                lines.append(
+                    f"truncated: the result had more than {access.limits.max_rows} rows; only the first "
+                    f"{stored.total} are available"
+                )
+        if byte_cut:
+            lines.append(f"note: page shortened to stay under {budget} bytes")
         if end < stored.total:
             qid = qid or self.results.put(stored)
             cursor = self.cursors.encode(
                 qid=qid,
                 offset=end,
+                service=access.service.name,
+                role=access.role.name,
                 user=identity.user,
                 chat_id=identity.chat_id,
                 ttl_seconds=self.cfg.limits.cursor_ttl_seconds,
@@ -274,7 +318,8 @@ class GatewayService:
         return "\n".join(lines)
 
     async def _table_info(self, access: Access, key: str, user: str) -> TableInfo:
-        cache_key = (access.service.name, key)
+        # Per user: column visibility is decided by the database for each delegated user.
+        cache_key = (access.service.name, key, user)
         ttl = self.cfg.limits.metadata_ttl_seconds
         hit = self._meta_cache.get(cache_key)
         if hit is not None and hit[0] > self._monotonic():
@@ -319,6 +364,7 @@ class GatewayService:
         err: GatewayError | None = None,
         columns: list[str] | None = None,
         rows: list[list[Any]] | None = None,
+        masked: frozenset[int] | None = frozenset(),
     ) -> None:
         sensitive: list[str] = []
         for t in access.service.tables:
@@ -341,6 +387,7 @@ class GatewayService:
             columns=columns,
             rows=rows,
             sensitive_columns=sensitive,
+            masked_indexes=masked,
         )
         if record is not None:
             try:
@@ -360,6 +407,7 @@ class GatewayService:
         started = self._monotonic()
         role_name: str | None = None
         verdict, code = "ok", None
+        rows_token = _audit_rows.set(None)
         try:
             svc = self.cfg.service(service)
             if svc is None:
@@ -390,11 +438,13 @@ class GatewayService:
                         verdict=verdict,
                         error_code=code,
                         sql=sql,
+                        rows=_audit_rows.get(),
                         latency_ms=int((self._monotonic() - started) * 1000),
                     )
                 )
             except Exception:
                 log.exception("audit write failed")
+            _audit_rows.reset(rows_token)
 
 
 def _schema_of(key: str) -> str:

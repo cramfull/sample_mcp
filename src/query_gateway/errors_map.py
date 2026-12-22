@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 from query_gateway.errors import Code, GatewayError, Source
@@ -16,7 +17,8 @@ _RULES: tuple[tuple[str, Code, str], ...] = (
     (
         r"ORA-01031|ORA-41900|ORA-00942|access denied|permission denied|not authorized",
         Code.DB_PERMISSION_DENIED,
-        "The database refused access for this user. Tell the user they lack permission; do not retry.",
+        "The database refused access for this user, or the object does not exist for them. "
+        "Tell the user they lack permission; do not retry.",
     ),
     (
         r"exceeded (the )?maximum (execution |run )?time|EXCEEDED_TIME_LIMIT|query.*timed? ?out|"
@@ -38,10 +40,20 @@ _RULES: tuple[tuple[str, Code, str], ...] = (
 )
 
 _MAX_DB_ERROR_LEN = 500
+log = logging.getLogger(__name__)
 
 
 def map_backend_error(message: str, *, from_db: bool = True) -> GatewayError:
     text = message.strip()
+    if not from_db:
+        # Transport/backend failures can name internal hosts: keep the text in the server log only.
+        log.warning("backend failure: %s", _trim(text))
+        return GatewayError(
+            Code.BACKEND_UNAVAILABLE,
+            "the query backend is not reachable",
+            hint="Tell the user the data service is temporarily unavailable; do not retry now.",
+            source=Source.BACKEND,
+        )
     for pattern, code, hint in _RULES:
         if re.search(pattern, text, flags=re.IGNORECASE):
             return GatewayError(

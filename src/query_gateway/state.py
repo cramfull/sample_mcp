@@ -30,10 +30,14 @@ class InMemoryChatStateStore:
         self._lock = threading.Lock()
         self._described: dict[tuple[str, str, str], float] = {}
         self._failures: dict[tuple[str, str], tuple[int, float]] = {}
+        self._writes = 0
+
+    _PURGE_EVERY = 1000  # writes between sweeps of expired entries
 
     def mark_described(self, user: str, chat_id: str, table_key: str, ttl_seconds: int) -> None:
         with self._lock:
             self._described[(user, chat_id, table_key)] = self._clock() + ttl_seconds
+            self._maybe_purge()
 
     def undescribed(self, user: str, chat_id: str, table_keys: list[str]) -> list[str]:
         now = self._clock()
@@ -51,8 +55,18 @@ class InMemoryChatStateStore:
             count, expires = self._failures.get((user, chat_id), (0, 0.0))
             count = (count if expires > now else 0) + 1
             self._failures[(user, chat_id)] = (count, now + ttl_seconds)
+            self._maybe_purge()
             return count
 
     def reset_failures(self, user: str, chat_id: str) -> None:
         with self._lock:
             self._failures.pop((user, chat_id), None)
+
+    def _maybe_purge(self) -> None:
+        """Drop expired entries now and then, so rotating chat ids cannot grow memory forever."""
+        self._writes += 1
+        if self._writes % self._PURGE_EVERY:
+            return
+        now = self._clock()
+        self._described = {k: v for k, v in self._described.items() if v > now}
+        self._failures = {k: v for k, v in self._failures.items() if v[1] > now}

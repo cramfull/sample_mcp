@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 from collections.abc import AsyncIterator, Awaitable
 from typing import Any, TypeVar
 
@@ -18,6 +19,7 @@ from mcp.server.auth.routes import create_protected_resource_routes
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import Tool as MCPTool
 from pydantic import AnyHttpUrl
 from starlette.applications import Starlette
@@ -35,6 +37,7 @@ from query_gateway.service import GatewayService
 from query_gateway.state import InMemoryChatStateStore
 
 log = logging.getLogger(__name__)
+_CHAT_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 T = TypeVar("T")
 
 INSTRUCTIONS = """\
@@ -64,6 +67,10 @@ def build_app(cfg: GatewayConfig, *, backends: dict[str, Backend] | None = None)
         results=ResultCache(ttl_seconds=cfg.limits.cursor_ttl_seconds),
     )
     verifier = JwtTokenVerifier(cfg.auth)
+    if cfg.auth.mode == "static":
+        log.warning(
+            "auth.mode is 'static' (shared HS256 secret): local development only, never in production"
+        )
 
     servers: list[MCPServer[Any]] = []
     routes: list[BaseRoute] = []
@@ -71,7 +78,15 @@ def build_app(cfg: GatewayConfig, *, backends: dict[str, Backend] | None = None)
     for svc in cfg.services:
         resource_url = AnyHttpUrl(f"{base_url}/svc/{svc.name}/mcp")
         server = _build_service_server(cfg, svc, service, verifier, resource_url)
-        sub_app = server.streamable_http_app(streamable_http_path="/mcp", stateless_http=True)
+        sub_app = server.streamable_http_app(
+            streamable_http_path="/mcp",
+            stateless_http=True,
+            transport_security=TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=list(cfg.server.allowed_hosts),
+                allowed_origins=list(cfg.server.allowed_origins),
+            ),
+        )
         servers.append(server)
         routes.append(Mount(f"/svc/{svc.name}", app=sub_app))
         # RFC 9728 discovery lives at the host root, outside the mounted sub-app.
@@ -147,6 +162,8 @@ def _build_service_server(
         chat_id = (
             headers.get(cfg.server.chat_id_header) or headers.get(cfg.server.chat_id_header.title()) or ""
         )
+        if not _CHAT_ID_RE.fullmatch(chat_id):
+            chat_id = ""  # missing or malformed: falls back to the shared "no-chat" bucket
         try:
             return Identity.from_claims(
                 verified.claims,

@@ -120,6 +120,7 @@ def build_query_log(
     columns: Sequence[str] | None = None,
     rows: Sequence[Sequence[Any]] | None = None,
     sensitive_columns: Sequence[str] = (),
+    masked_indexes: frozenset[int] | None = frozenset(),
     sample_rows: int = 20,
 ) -> QueryLogRecord | None:
     """Apply the logging level (FR-12.2). Returns None when nothing may be stored."""
@@ -130,7 +131,10 @@ def build_query_log(
         record.sql = sql
     if level is LogLevel.FULL and columns is not None and rows is not None:
         sensitive = {c.lower() for c in sensitive_columns}
-        masked_idx = {i for i, c in enumerate(columns) if c.lower() in sensitive}
+        if masked_indexes is None:
+            masked_idx = set(range(len(columns)))
+        else:
+            masked_idx = set(masked_indexes) | {i for i, c in enumerate(columns) if c.lower() in sensitive}
         sample = [[MASK if i in masked_idx else v for i, v in enumerate(r)] for r in rows[:sample_rows]]
         record.result_sample = {"columns": list(columns), "rows": sample}
     return record

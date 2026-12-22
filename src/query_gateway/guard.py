@@ -12,7 +12,8 @@ from datetime import date, datetime, timedelta
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import ParseError
+from sqlglot.errors import ParseError, SqlglotError
+from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from query_gateway.authz import Access
 from query_gateway.config import Operation, ServiceConfig, TableConfig
@@ -43,6 +44,8 @@ class GuardResult:
     operation: Operation
     tables: list[str]
     notes: list[str] = field(default_factory=list)
+    # Output column positions to mask in stored samples; None means mask every column.
+    masked_outputs: frozenset[int] | None = frozenset()
 
 
 def check_query(sql: str, access: Access, *, today: date) -> GuardResult:
@@ -62,7 +65,8 @@ def check_query(sql: str, access: Access, *, today: date) -> GuardResult:
     access.require_operation(Operation.SELECT)
     _reject_dangerous_constructs(tree)
 
-    tables = _referenced_tables(tree, service)
+    scopes = _scopes(tree)
+    tables = _referenced_tables(tree, scopes, service)
     if not tables:
         raise GatewayError(
             Code.TABLE_NOT_ALLOWED,
@@ -72,13 +76,18 @@ def check_query(sql: str, access: Access, *, today: date) -> GuardResult:
     for key in tables:
         access.require_table(key)
 
-    for select in tree.find_all(exp.Select):
-        _check_select(select, service, access, today)
+    for scope in scopes:
+        if isinstance(scope.expression, exp.Select):
+            _check_scope(scope, service, access, today)
 
     notes: list[str] = []
     final = _apply_row_limit(tree, access.limits.max_rows, notes)
     return GuardResult(
-        sql=final.sql(dialect=service.dialect), operation=operation, tables=tables, notes=notes
+        sql=final.sql(dialect=service.dialect),
+        operation=operation,
+        tables=tables,
+        notes=notes,
+        masked_outputs=_masked_outputs(final, service, tables),
     )
 
 
@@ -152,10 +161,6 @@ def _reject_dangerous_constructs(tree: exp.Expr) -> None:
 # ---------------------------------------------------------------- tables
 
 
-def _cte_names(tree: exp.Expr) -> set[str]:
-    return {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
-
-
 def _table_key(table: exp.Table, service: ServiceConfig) -> str:
     name = table.name
     db = table.db or ""
@@ -178,57 +183,96 @@ def table_key_for(name: str, service: ServiceConfig) -> str:
     return _table_key(table, service)
 
 
-def _referenced_tables(tree: exp.Expr, service: ServiceConfig) -> list[str]:
-    ctes = _cte_names(tree)
-    keys: list[str] = []
-    for table in tree.find_all(exp.Table):
-        if not table.name:
+def _scopes(tree: exp.Expr) -> list[Scope]:
+    """Resolve every SELECT scope, so CTE names are matched only where they are visible."""
+    with_ = tree.args.get("with_") or tree.args.get("with")
+    if any(w.args.get("recursive") for w in tree.find_all(exp.With)) or (
+        with_ is not None and with_.args.get("recursive")
+    ):
+        raise GatewayError(
+            Code.STATEMENT_FORBIDDEN, "recursive WITH is not allowed", hint="Remove RECURSIVE."
+        )
+    try:
+        return list(traverse_scope(tree))
+    except SqlglotError:
+        raise GatewayError(
+            Code.SQL_PARSE_ERROR,
+            "could not resolve the tables of this query",
+            hint="Simplify the query: plain FROM/JOIN of tables, subqueries and WITH are supported.",
+        ) from None
+
+
+def _real_sources(scope: Scope) -> list[tuple[str, exp.Table]]:
+    """(alias, table) for every source of this scope that is a real table, not a CTE or subquery."""
+    out: list[tuple[str, exp.Table]] = []
+    for alias, source in scope.sources.items():
+        if not isinstance(source, exp.Table):
             continue
-        if not table.db and not table.catalog and table.name.lower() in ctes:
-            continue
-        key = _table_key(table, service)
-        if key not in keys:
-            keys.append(key)
-    return keys
-
-
-# ---------------------------------------------------------------- per-SELECT checks
-
-
-def _direct_tables(select: exp.Select) -> list[exp.Table]:
-    """Tables read directly by this SELECT (its FROM and JOINs), not by nested subqueries."""
-    out: list[exp.Table] = []
-    from_ = select.args.get("from_") or select.args.get("from")
-    sources: list[exp.Expr] = []
-    if from_ is not None:
-        sources.append(from_.this)
-    for join in select.args.get("joins") or []:
-        sources.append(join.this)
-    for src in sources:
-        if isinstance(src, exp.Table):
-            out.append(src)
+        if not isinstance(source.this, exp.Identifier):
+            # TABLE(query(...)), table functions: can reach anything the connector can.
+            raise GatewayError(
+                Code.STATEMENT_FORBIDDEN,
+                f"table function '{source.sql()[:80]}' is not allowed",
+                hint="Read registered tables only. UNNEST of a column is allowed.",
+            )
+        out.append((alias.lower(), source))
     return out
 
 
-def _check_select(select: exp.Select, service: ServiceConfig, access: Access, today: date) -> None:
-    ctes = _cte_names(select.root())
-    for table in _direct_tables(select):
-        if not table.db and not table.catalog and table.name.lower() in ctes:
+def _referenced_tables(tree: exp.Expr, scopes: list[Scope], service: ServiceConfig) -> list[str]:
+    keys: list[str] = []
+    real_ids: set[int] = set()
+    for scope in scopes:
+        for _, table in _real_sources(scope):
+            real_ids.add(id(table))
+            key = _table_key(table, service)
+            if key not in keys:
+                keys.append(key)
+    # Fail closed: every table node must be a resolved real table or a visible CTE reference.
+    cte_names = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
+    for node in tree.find_all(exp.Table):
+        if id(node) in real_ids:
             continue
+        is_cte_ref = (
+            isinstance(node.this, exp.Identifier)
+            and not node.db
+            and not node.catalog
+            and node.name.lower() in cte_names
+        )
+        if not is_cte_ref:
+            raise GatewayError(
+                Code.STATEMENT_FORBIDDEN,
+                f"could not resolve table reference '{node.sql()[:80]}'",
+                hint="Read registered tables directly with FROM/JOIN.",
+            )
+    return keys
+
+
+# ---------------------------------------------------------------- per-scope checks
+
+
+def _check_scope(scope: Scope, service: ServiceConfig, access: Access, today: date) -> None:
+    select = scope.expression
+    assert isinstance(select, exp.Select)
+    sources = _real_sources(scope)
+    single_source = len(scope.sources) == 1
+    for alias, table in sources:
         cfg = service.table(_table_key(table, service))
-        if cfg is None:
-            continue  # already rejected by require_table; defensive
-        _check_select_star(select, cfg)
+        if cfg is None:  # pragma: no cover - rejected by require_table first
+            continue
+        _check_select_star(select, cfg, alias, single_source)
         if cfg.partition_column:
             max_days = cfg.max_partition_days or access.limits.max_partition_days
-            _check_partition(select, table, cfg, max_days, today)
+            _check_partition(select, alias, single_source, cfg, max_days, today)
 
 
-def _check_select_star(select: exp.Select, cfg: TableConfig) -> None:
+def _check_select_star(select: exp.Select, cfg: TableConfig, alias: str, single_source: bool) -> None:
     if cfg.allow_select_star:
         return
     for projection in select.expressions:
-        if isinstance(projection, exp.Star) or (isinstance(projection, exp.Column) and projection.is_star):
+        bare_star = isinstance(projection, exp.Star)
+        qualified_star = isinstance(projection, exp.Column) and projection.is_star
+        if bare_star or (qualified_star and projection.table.lower() in ("", alias)):
             raise GatewayError(
                 Code.SELECT_STAR,
                 f"SELECT * is not allowed on {cfg.name}",
@@ -246,26 +290,41 @@ def _conjuncts(condition: exp.Expr | None) -> list[exp.Expr]:
     return [condition]
 
 
-def _is_partition_column(node: exp.Expr, column: str, table: exp.Table) -> bool:
+def _is_partition_column(node: exp.Expr, column: str, alias: str, single_source: bool) -> bool:
+    """A column counts only if it is qualified by this table's alias, or unqualified with one source."""
     if not isinstance(node, exp.Column) or node.name.lower() != column.lower():
         return False
     qualifier = node.table.lower()
-    return qualifier in ("", table.alias_or_name.lower(), table.name.lower())
+    return qualifier == alias or (qualifier == "" and single_source)
 
 
 def _literal_value(node: exp.Expr, partition_type: str) -> date | float | str | None:
-    """Constant value of a literal-only expression: '2026-12-01', DATE '...', TO_DATE(...)."""
-    if node.find(exp.Column) is not None:
-        return None
-    literal = node if isinstance(node, exp.Literal) else node.find(exp.Literal)
-    if literal is None:
+    """Value of an allowed constant form, else None (treated as no bound).
+
+    Allowed: 'x', 123, DATE 'x' / CAST('x' AS DATE|TIMESTAMP), TO_DATE('x', 'fmt').
+    Anything else (arithmetic, INTERVAL, date_add, nested functions) is rejected on purpose:
+    the guard cannot compute it, so it cannot prove the range is narrow.
+    """
+    literal: exp.Expr | None = None
+    if isinstance(node, exp.Literal):
+        literal = node
+    elif isinstance(node, exp.Cast) and isinstance(node.this, exp.Literal):
+        if node.to.this in (exp.DataType.Type.DATE, exp.DataType.Type.TIMESTAMP, exp.DataType.Type.DATETIME):
+            literal = node.this
+    elif isinstance(node, exp.StrToDate | exp.TsOrDsToDate) and isinstance(node.this, exp.Literal):
+        literal = node.this
+    if not isinstance(literal, exp.Literal):
         return None
     text = str(literal.this)
     if partition_type == "number":
+        if literal.is_string:
+            return None
         try:
             return float(text)
         except ValueError:
             return None
+    if not literal.is_string:
+        return None
     for fmt in _DATE_FORMATS:
         try:
             return datetime.strptime(text, fmt).date()
@@ -297,28 +356,36 @@ def _gt(a: date | float | str, b: date | float | str) -> bool:
 
 
 def _check_partition(
-    select: exp.Select, table: exp.Table, cfg: TableConfig, max_days: int, today: date
+    select: exp.Select,
+    alias: str,
+    single: bool,
+    cfg: TableConfig,
+    max_days: int,
+    today: date,
 ) -> None:
     assert cfg.partition_column
     col = cfg.partition_column
     where = select.args.get("where")
     condition = where.this if where is not None else None
-    example = _example_predicate(col, cfg.partition_type, today)
+    ref = col if single else f"{alias}.{col}"
+    example = _example_predicate(ref, cfg.partition_type, today)
 
     mentioned = condition is not None and any(
-        _is_partition_column(c, col, table) for c in condition.find_all(exp.Column)
+        _is_partition_column(c, col, alias, single) for c in condition.find_all(exp.Column)
     )
     if not mentioned:
         raise GatewayError(
             Code.PARTITION_MISSING,
             f"{cfg.name} requires a condition on partition column '{col}'",
-            hint=f"Add a bounded {col} condition, e.g. WHERE {example}",
+            hint=f"Add a bounded {ref} condition in the same SELECT that reads {cfg.name}, "
+            f"e.g. WHERE {example}"
+            + ("" if single else f" (qualify it with the alias '{alias}' when joining)"),
             details={"table": cfg.name, "partition_column": col},
         )
 
     bounds = _Bounds()
     for c in _conjuncts(condition):
-        _collect_bounds(c, col, table, cfg.partition_type, bounds)
+        _collect_bounds(c, col, alias, single, cfg.partition_type, bounds)
 
     if bounds.low is None or bounds.high is None:
         raise GatewayError(
@@ -326,6 +393,14 @@ def _check_partition(
             f"the {col} condition on {cfg.name} must have both a lower and an upper bound",
             hint=f"Use =, IN, BETWEEN or a closed range with literal values on {col}; do not wrap "
             f"{col} in functions or put it under OR. Example: WHERE {example}",
+            details={"table": cfg.name, "partition_column": col},
+        )
+
+    if _gt(bounds.low, bounds.high):
+        raise GatewayError(
+            Code.PARTITION_UNBOUNDED,
+            f"the {col} lower bound is after the upper bound",
+            hint=f"Swap the bounds. Example: WHERE {example}",
             details={"table": cfg.name, "partition_column": col},
         )
 
@@ -340,16 +415,16 @@ def _check_partition(
             )
 
 
-def _collect_bounds(c: exp.Expr, col: str, table: exp.Table, ptype: str, b: _Bounds) -> None:
+def _collect_bounds(c: exp.Expr, col: str, alias: str, single: bool, ptype: str, b: _Bounds) -> None:
     if isinstance(c, exp.EQ | exp.NullSafeEQ):
         for left, right in ((c.left, c.right), (c.right, c.left)):
-            if _is_partition_column(left, col, table):
+            if _is_partition_column(left, col, alias, single):
                 v = _literal_value(right, ptype)
                 if v is not None:
                     b.take_low(v)
                     b.take_high(v, exclusive=False)
         return
-    if isinstance(c, exp.In) and _is_partition_column(c.this, col, table) and not c.args.get("query"):
+    if isinstance(c, exp.In) and _is_partition_column(c.this, col, alias, single) and not c.args.get("query"):
         values = [_literal_value(e, ptype) for e in c.expressions]
         if values and all(v is not None for v in values):
             concrete = [v for v in values if v is not None]
@@ -360,7 +435,7 @@ def _collect_bounds(c: exp.Expr, col: str, table: exp.Table, ptype: str, b: _Bou
             b.take_low(low)
             b.take_high(high, exclusive=False)
         return
-    if isinstance(c, exp.Between) and _is_partition_column(c.this, col, table):
+    if isinstance(c, exp.Between) and _is_partition_column(c.this, col, alias, single):
         low_v = _literal_value(c.args["low"], ptype)
         high_v = _literal_value(c.args["high"], ptype)
         if low_v is not None and high_v is not None:
@@ -378,9 +453,9 @@ def _collect_bounds(c: exp.Expr, col: str, table: exp.Table, ptype: str, b: _Bou
         if not isinstance(c, node_type):
             continue
         assert isinstance(c, exp.Binary)
-        if _is_partition_column(c.left, col, table):
+        if _is_partition_column(c.left, col, alias, single):
             value, which = _literal_value(c.right, ptype), side
-        elif _is_partition_column(c.right, col, table):
+        elif _is_partition_column(c.right, col, alias, single):
             value, which = _literal_value(c.left, ptype), flipped[side]
             if isinstance(c, exp.GT):  # 'x' > col  ->  col < 'x'
                 which = "high_x"
@@ -400,6 +475,41 @@ def _example_predicate(col: str, ptype: str, today: date) -> str:
         return f"{col} = <value>"
     start = today - timedelta(days=6)
     return f"{col} BETWEEN '{start.isoformat()}' AND '{today.isoformat()}'"
+
+
+# ---------------------------------------------------------------- sensitive columns
+
+
+def _masked_outputs(tree: exp.Expr, service: ServiceConfig, tables: list[str]) -> frozenset[int] | None:
+    """Output positions derived from sensitive columns. None = cannot tell, mask everything."""
+    sensitive: set[str] = set()
+    for key in tables:
+        cfg = service.table(key)
+        if cfg is not None:
+            sensitive.update(c.lower() for c in cfg.sensitive_columns)
+    if not sensitive:
+        return frozenset()
+    if not isinstance(tree, exp.Select):
+        return None if _mentions(tree, sensitive) else frozenset()
+    masked: set[int] = set()
+    in_projection: set[int] = set()
+    for i, projection in enumerate(tree.expressions):
+        if isinstance(projection, exp.Star) or (isinstance(projection, exp.Column) and projection.is_star):
+            return None
+        for col in projection.find_all(exp.Column):
+            in_projection.add(id(col))
+            if col.name.lower() in sensitive:
+                masked.add(i)
+    for col in tree.find_all(exp.Column):
+        if id(col) not in in_projection and col.name.lower() in sensitive:
+            return None  # used in a subquery, CTE or condition: an alias could carry it out
+    if any(isinstance(n, exp.Star) for n in tree.find_all(exp.Star)):
+        return None
+    return frozenset(masked)
+
+
+def _mentions(tree: exp.Expr, names: set[str]) -> bool:
+    return any(c.name.lower() in names for c in tree.find_all(exp.Column)) or tree.find(exp.Star) is not None
 
 
 # ---------------------------------------------------------------- row limit

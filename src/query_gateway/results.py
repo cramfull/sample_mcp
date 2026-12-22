@@ -44,15 +44,27 @@ class CursorCodec:
         self._secret = secret
         self._clock = clock
 
-    def encode(self, *, qid: str, offset: int, user: str, chat_id: str, ttl_seconds: int) -> str:
-        payload = {"q": qid, "o": offset, "u": user, "c": chat_id, "e": int(self._clock()) + ttl_seconds}
+    def _binding(self, user: str, chat_id: str, service: str, role: str) -> str:
+        # Keyed hash: binds the cursor without putting the user id in the (readable) payload.
+        material = json.dumps([user, chat_id, service, role]).encode()
+        return hmac.new(self._secret, b"bind:" + material, hashlib.sha256).hexdigest()[:32]
+
+    def encode(
+        self, *, qid: str, offset: int, user: str, chat_id: str, service: str, role: str, ttl_seconds: int
+    ) -> str:
+        payload = {
+            "q": qid,
+            "o": offset,
+            "b": self._binding(user, chat_id, service, role),
+            "e": int(self._clock()) + ttl_seconds,
+        }
         body = (
             base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
         )
         sig = hmac.new(self._secret, body.encode(), hashlib.sha256).hexdigest()[:32]
         return f"{body}.{sig}"
 
-    def decode(self, cursor: str, *, user: str, chat_id: str) -> tuple[str, int]:
+    def decode(self, cursor: str, *, user: str, chat_id: str, service: str, role: str) -> tuple[str, int]:
         invalid = GatewayError(
             Code.CURSOR_INVALID,
             "the page cursor is invalid or expired",
@@ -64,17 +76,14 @@ class CursorCodec:
             if not hmac.compare_digest(sig, expected):
                 raise invalid
             payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+            bound = hmac.compare_digest(str(payload["b"]), self._binding(user, chat_id, service, role))
+            if not bound or int(payload["e"]) < self._clock():
+                raise invalid
+            return str(payload["q"]), int(payload["o"])
         except GatewayError:
             raise
         except Exception:
             raise invalid from None
-        if (
-            payload.get("u") != user
-            or payload.get("c") != chat_id
-            or int(payload.get("e", 0)) < self._clock()
-        ):
-            raise invalid
-        return str(payload["q"]), int(payload["o"])
 
 
 class ResultCache:

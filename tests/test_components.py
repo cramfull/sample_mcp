@@ -114,15 +114,15 @@ def test_csv_handles_none_and_quotes() -> None:
 def test_cursor_roundtrip_and_expiry() -> None:
     now = [1000.0]
     codec = CursorCodec(SECRET.encode(), clock=lambda: now[0])
-    c = codec.encode(qid="q1", offset=100, user="u", chat_id="c", ttl_seconds=60)
-    assert codec.decode(c, user="u", chat_id="c") == ("q1", 100)
+    c = codec.encode(qid="q1", offset=100, user="u", chat_id="c", service="s", role="r", ttl_seconds=60)
+    assert codec.decode(c, user="u", chat_id="c", service="s", role="r") == ("q1", 100)
     with pytest.raises(GatewayError):
-        codec.decode(c, user="u", chat_id="other")
+        codec.decode(c, user="u", chat_id="other", service="s", role="r")
     now[0] += 61
     with pytest.raises(GatewayError):
-        codec.decode(c, user="u", chat_id="c")
+        codec.decode(c, user="u", chat_id="c", service="s", role="r")
     with pytest.raises(GatewayError):
-        codec.decode("garbage", user="u", chat_id="c")
+        codec.decode("garbage", user="u", chat_id="c", service="s", role="r")
 
 
 def test_cursor_secret_length() -> None:
@@ -262,3 +262,26 @@ async def test_dev_token_passes_verifier(monkeypatch: pytest.MonkeyPatch) -> Non
     cfg = load_config(ROOT / "config" / "example.yaml")
     at = await JwtTokenVerifier(cfg.auth).verify_token(out.stdout.strip())
     assert at is not None and at.claims is not None and at.claims["groups"] == ["svc-demo-analyst"]
+
+
+def test_jwks_mode_rejects_symmetric_algorithms() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        AuthConfig(
+            mode="jwks", jwks_url="http://i/jwks", issuer="http://i", audience="a", algorithms=("HS256",)
+        )
+    AuthConfig(mode="jwks", jwks_url="http://i/jwks", issuer="http://i", audience="a")
+
+
+async def test_unexpected_decode_error_is_rejection(verifier: JwtTokenVerifier) -> None:
+    def boom(token: str) -> dict[str, object]:
+        raise TypeError("key type mismatch")
+
+    verifier.decode = boom  # type: ignore[method-assign]
+    assert await verifier.verify_token(token()) is None
+
+
+def test_backend_error_hides_raw_text() -> None:
+    err = map_backend_error("connection refused backend.internal:8080", from_db=False)
+    assert err.db_error is None and "internal" not in err.to_json()

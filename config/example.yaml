@@ -5,6 +5,10 @@ server:
   port: 8000
   cursor_secret_env: GATEWAY_CURSOR_SECRET
   chat_id_header: x-openwebui-chat-id
+  # DNS-rebinding protection: Host/Origin values clients may use. Add the real gateway host name
+  # (and the Open WebUI origin) when deploying, or every request gets 421 Misdirected Request.
+  allowed_hosts: ["127.0.0.1:*", "localhost:*"]
+  allowed_origins: ["http://127.0.0.1:*", "http://localhost:*"]
 
 auth:
   mode: static                      # local only; use jwks in any shared environment

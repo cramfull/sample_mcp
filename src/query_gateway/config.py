@@ -42,6 +42,8 @@ class Limits(_Strict):
     metadata_ttl_seconds: int = Field(300, ge=0)
     query_timeout_seconds: int = Field(60, ge=1)
     cursor_ttl_seconds: int = Field(1800, ge=1)
+    max_page_bytes: int = Field(65536, ge=1024)  # CSV size cap of one page (FR-5.1)
+    max_failures_per_hour: int = Field(30, ge=1)  # per user, across chats (chat ids come from a header)
 
 
 class LimitsOverride(_Strict):
@@ -120,6 +122,9 @@ class ServiceConfig(_Strict):
         return self
 
 
+_ASYMMETRIC_ALG_PREFIXES = ("RS", "PS", "ES", "EDDSA")
+
+
 class AuthConfig(_Strict):
     mode: Literal["jwks", "static"] = "jwks"
     issuer: str
@@ -139,6 +144,9 @@ class AuthConfig(_Strict):
             raise ValueError("auth.jwks_url is required when auth.mode is 'jwks'")
         if self.mode == "static" and not self.static_secret_env:
             raise ValueError("auth.static_secret_env is required when auth.mode is 'static'")
+        weak = [a for a in self.algorithms if not a.upper().startswith(_ASYMMETRIC_ALG_PREFIXES)]
+        if self.mode == "jwks" and (weak or not self.algorithms):
+            raise ValueError(f"auth.algorithms must be asymmetric (RS*/PS*/ES*/EdDSA) in jwks mode: {weak}")
         return self
 
 
@@ -153,6 +161,9 @@ class ServerConfig(_Strict):
     port: int = 8000
     cursor_secret_env: str = "GATEWAY_CURSOR_SECRET"  # noqa: S105 - env var name, not a secret
     chat_id_header: str = "x-openwebui-chat-id"
+    # DNS-rebinding protection (MCP spec): Host and Origin values clients may use. ":*" = any port.
+    allowed_hosts: tuple[str, ...] = ("127.0.0.1:*", "localhost:*")
+    allowed_origins: tuple[str, ...] = ("http://127.0.0.1:*", "http://localhost:*")
 
 
 class GatewayConfig(_Strict):
