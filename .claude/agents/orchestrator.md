@@ -21,7 +21,7 @@ Talk to the user in **Korean**. Every user-facing artifact is in Korean: plans, 
 | 2. Design | `architect` | The OpenSpec change has proposal, design, specs and tasks; tool contracts and the error contract are defined |
 | 3. Implement | `implementer` (one task at a time) | Tests written first; `ruff`, `mypy` and the unit tests pass |
 | 4. Review | `reviewer` | No open blocking findings. Security-relevant code (auth, authz, guard, executor, backend client) is always reviewed |
-| 5. Test | `tester` | Unit, integration and scenario suites are green; failures are reported with their output |
+| 5. Test design | `tester` | Static checks (ruff, mypy) pass; `docs/scenarios/<change>.ko.md` lists the scenarios for the unit, including natural-language questions; uncovered spec scenarios are listed. The tester never executes tests |
 | 6. Document | `doc-writer` | Docs updated (Korean for the user, English for agents); MEMORY.md entries added for non-trivial fixes |
 | 7. Ship | you | Branch pushed, PR opened to `main` (automatic, see below) |
 | 8. Post-merge | `verifier` | After the user merges: the PR is labeled `verified`, or an issue is opened |

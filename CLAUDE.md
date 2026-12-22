@@ -113,7 +113,7 @@ docker compose up -d                     # local Trino/Oracle for integration te
 | `architect` | Module, tool and contract design; OpenSpec design and tasks | no (specs only) |
 | `implementer` | Code for one task at a time, TDD | yes |
 | `reviewer` | Correctness and security review against this file | no |
-| `tester` | Unit, integration and scenario tests; runs suites | tests only |
+| `tester` | Static checks only (ruff, mypy, reading code; never runs tests) and a per-unit scenario catalog in `docs/scenarios/*.ko.md`, including natural-language questions | scenario docs only |
 | `doc-writer` | README, docs, tool reference, MEMORY.md hygiene | docs only |
 | `verifier` | Post-merge verification of `main` in an isolated worktree; reports on the PR (Korean) with the label `verified` / `verify-failed` | no |
 
