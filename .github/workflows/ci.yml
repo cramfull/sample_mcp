@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect Python project
+        id: detect
+        run: |
+          if [ -f pyproject.toml ]; then echo "python=true" >> "$GITHUB_OUTPUT"; else echo "python=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Validate config files
+        run: |
+          python3 -c "import json; json.load(open('.claude/settings.json'))"
+          bash -n .claude/hooks/*.sh
+
+      - name: Skip notice
+        if: steps.detect.outputs.python != 'true'
+        run: echo "No pyproject.toml yet; skipping Python checks."
+
+      - uses: astral-sh/setup-uv@v6
+        if: steps.detect.outputs.python == 'true'
+
+      - name: Install
+        if: steps.detect.outputs.python == 'true'
+        run: uv sync
+
+      - name: Lint and format
+        if: steps.detect.outputs.python == 'true'
+        run: uv run ruff check . && uv run ruff format --check .
+
+      - name: Type check
+        if: steps.detect.outputs.python == 'true'
+        run: uv run mypy src
+
+      - name: Unit tests
+        if: steps.detect.outputs.python == 'true'
+        run: uv run pytest -m "not integration" -q
