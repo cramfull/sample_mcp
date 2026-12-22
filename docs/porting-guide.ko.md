@@ -76,7 +76,9 @@
 - [ ] `_call()`의 `except Exception` → `GW_INTERNAL` 변환. 이 처리가 없으면 내부 예외 메시지가 에이전트에게 그대로 갑니다.
 - [ ] 감사 로그는 `finally`에서. 거부된 요청도 반드시 남습니다.
 - [ ] 호출 빈도 제한은 **역할을 정한 뒤**에 검사합니다. 앞에 두면 권한 없는 사용자의 호출이 `GW_RATE_LIMITED`로 보여 원인이 가려집니다.
-- [ ] 뒷단 호출은 서비스별 세마포어(`max_concurrent_queries`)와 `asyncio.wait_for`(`query_timeout_seconds`)로 감쌉니다. 세마포어는 `finally`에서 반드시 놓습니다. 시간 제한이 걸려도 DB 쿼리는 계속 돌 수 있으니 엔진 쪽 시간 제한을 끄지 않습니다.
+- [ ] 403 입장 검사는 SDK의 `BearerAuthBackend.authenticate`로 토큰을 판정합니다. 직접 파싱하지 않습니다(M-0005). 403도 감사 로그에 남깁니다.
+- [ ] `_call`에서 `asyncio.CancelledError`를 따로 잡아 `cancelled`로 기록합니다. `except Exception`은 이 예외를 잡지 못해 성공으로 기록됩니다.
+- [ ] 뒷단 호출은 서비스별 세마포어(`max_concurrent_queries`)와 `asyncio.wait_for`(`query_timeout_seconds + timeout_grace_seconds`)로 감쌉니다. 세마포어는 `finally`에서 반드시 놓습니다. 시간 제한이 걸려도 DB 쿼리는 계속 돌 수 있으니 엔진 쪽 시간 제한을 끄지 않습니다.
 - [ ] `GW_RATE_LIMITED`·`GW_BACKEND_BUSY`는 재시도 예산에 세지 않습니다(`retryable=False`라 `COUNTS_AGAINST_BUDGET`에서 자동으로 빠짐).
 - [ ] 뒷단이 쿼리를 거부하면(`BackendError`) 그 쿼리의 테이블 메타데이터 캐시를 지웁니다. guard 거부에서는 지우지 않습니다.
 
@@ -183,7 +185,7 @@ print(
 
 ## 7. 옮긴 뒤 점검표
 
-1. [ ] `ruff check`, `mypy src`(가능하면), `pytest -q` — 이 저장소 기준 158개 통과.
+1. [ ] `ruff check`, `mypy src`(가능하면), `pytest -q` — 이 저장소 기준 165개 통과.
 2. [ ] `python -m query_gateway --config <설정>` 기동, 토큰 없이 `POST /svc/<서비스>/mcp` → **401** 이고 `WWW-Authenticate`에 `resource_metadata`가 있음.
 3. [ ] `GET /.well-known/oauth-protected-resource/svc/<서비스>/mcp` → 200, `resource`가 엔드포인트 URL.
    - 실제 호스트 이름으로 호출해 421이 나오면 `server.allowed_hosts`를 확인합니다.

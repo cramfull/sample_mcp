@@ -46,6 +46,9 @@ class Limits(_Strict):
     max_failures_per_hour: int = Field(30, ge=1)  # per user, across chats (chat ids come from a header)
     max_calls_per_minute: int = Field(120, ge=1)  # per user and service, all tools (FR-10.3)
     queue_timeout_seconds: float = Field(10, ge=0)  # wait for a free backend slot (FR-6.4)
+    # The gateway stops waiting this long after query_timeout_seconds, so the backend's own
+    # timeout (which can cancel the DB query) fires first.
+    timeout_grace_seconds: float = Field(5, ge=0)
 
 
 class LimitsOverride(_Strict):

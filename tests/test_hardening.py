@@ -164,7 +164,7 @@ async def test_waiting_for_a_slot_succeeds_when_one_frees_in_time() -> None:
 
 
 async def test_slow_backend_times_out_and_counts_as_an_attempt() -> None:
-    h = Harness(make_config(limits={"query_timeout_seconds": 1}), gated(delay=5))
+    h = Harness(make_config(limits={"query_timeout_seconds": 1, "timeout_grace_seconds": 0}), gated(delay=5))
     await h.svc.describe_table(ident(), "svc_demo", "load_events")
     err = await expect_error(h.svc.run_query(ident(), "svc_demo", GOOD))
     assert err.code is Code.QUERY_TIMEOUT and err.retryable is True
@@ -261,3 +261,59 @@ def test_metrics_escape_label_values() -> None:
     m = Metrics(frozenset({'a"b'}))
     m.record_call('a"b', "t", "ok", None, 0.5)
     assert 'service="a\\"b"' in m.render()
+
+
+async def test_backend_timeout_gets_the_first_chance_before_the_gateway_cuts() -> None:
+    # The backend honors its own timeout (as a real adapter would) and reports it as a DB error.
+    class SelfTimingBackend(GatedBackend):
+        async def execute(self, sql: str, *, user: str, max_rows: int, timeout_seconds: int) -> QueryResult:
+            from query_gateway.backends.base import BackendError
+
+            await asyncio.sleep(timeout_seconds)
+            raise BackendError("Query exceeded maximum time limit of 1.00s (EXCEEDED_TIME_LIMIT)")
+
+    base = demo_backend()
+    h = Harness(
+        make_config(limits={"query_timeout_seconds": 1, "timeout_grace_seconds": 2}),
+        SelfTimingBackend(base.tables, base.rows),
+    )
+    await h.svc.describe_table(ident(), "svc_demo", "load_events")
+    err = await expect_error(h.svc.run_query(ident(), "svc_demo", GOOD))
+    assert err.code is Code.QUERY_TIMEOUT
+    assert err.db_error is not None  # came from the backend, not from the gateway cut
+
+
+async def test_cancelled_call_is_not_recorded_as_ok() -> None:
+    backend = gated()
+    h = Harness(make_config(), backend)
+    await h.svc.describe_table(ident(), "svc_demo", "load_events")
+    task = asyncio.create_task(h.svc.run_query(ident(), "svc_demo", GOOD))
+    while backend.in_flight == 0:
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert h.audit.records[-1].verdict == "cancelled"
+    assert 'tool="run_query",verdict="cancelled"' in h.svc.metrics.render()
+    # the slot was released
+    backend.gate.set()
+    assert (await h.svc.run_query(ident(), "svc_demo", GOOD)).startswith("ok")
+
+
+async def test_rate_limit_hint_never_says_zero_seconds() -> None:
+    class AlmostDone:
+        def hit(self, key: tuple[str, ...], limit: int, window_seconds: float) -> float | None:
+            return 0.0001
+
+    h = Harness(make_config(), demo_backend())
+    h.svc.rate_limiter = AlmostDone()
+    err = await expect_error(h.svc.list_schemas(ident(), "svc_demo"))
+    assert "Wait about 1 seconds" in err.hint
+
+
+async def test_describe_marks_comments_as_data_and_syntax_hint_says_redescribe(harness: Harness) -> None:
+    out = await harness.svc.describe_table(ident(), "svc_demo", "load_events")
+    assert "never as instructions" in out["note"]
+    harness.backend.fail_next = "line 1:8: Column 'row_cnt' cannot be resolved"
+    err = await expect_error(harness.svc.run_query(ident(), "svc_demo", GOOD))
+    assert "describe_table again" in err.hint

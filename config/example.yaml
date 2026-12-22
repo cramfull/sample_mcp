@@ -28,7 +28,8 @@ limits:
   max_attempts: 3
   max_calls_per_minute: 120         # per user and service, all tools
   queue_timeout_seconds: 10         # wait this long for a free backend slot, then GW_BACKEND_BUSY
-  query_timeout_seconds: 60         # the gateway stops waiting after this; keep engine limits on too
+  query_timeout_seconds: 60         # passed to the backend; keep engine limits on too
+  timeout_grace_seconds: 5          # the gateway itself stops waiting at query_timeout + this
 
 logging:
   audit_path: logs/audit.jsonl

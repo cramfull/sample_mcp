@@ -23,4 +23,4 @@
 
 - [x] 4.1 `config/example.yaml`, `docs/code-guide.ko.md`, `docs/porting-guide.ko.md`, README에 새 설정과 동작을 반영한다. 확인: 문서에 새 설정 4개와 오류 코드 2개가 나온다
 - [x] 4.2 `ruff check`, `ruff format --check`, `mypy src`, `pytest`가 모두 통과한다
-- [ ] 4.3 보안 리뷰(reviewer)를 받고 지적을 반영한다. 시나리오 문서(tester)를 갱신한다
+- [x] 4.3 보안 리뷰(reviewer)를 받고 지적을 반영한다. 시나리오 문서(tester)를 갱신한다

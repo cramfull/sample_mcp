@@ -88,3 +88,14 @@ grep -n "^### " MEMORY.md                        # 전체 항목 목록
 - 복구: 없음
 - 확인: `git diff --cached -U0 | grep -E '^\+' | grep -iE '(api[_-]?key|secret|password|token)\s*[:=]\s*["'"'"']?[A-Za-z0-9_\-]{16,}'` → 결과 없음
 - 관련: scripts/git-hooks/pre-commit
+
+### M-0005 역할 없는 사용자의 "막 만료된 토큰"이 401이 아니라 403이 됨 (게이트웨이 입장 검사와 SDK 인증의 기준 차이)
+- 날짜: 2026-12-23
+- 태그: auth, mcp-sdk
+- 상태: 해결
+- 증상: 403 입장 미들웨어를 넣은 뒤, 10초 전에 만료된 토큰이 403 `insufficient_scope`를 받았다. 클라이언트는 403이면 토큰을 갱신하지 않으므로 갱신 흐름이 깨진다. `Bearer  <토큰>`(공백 두 칸)과 Authorization 헤더 중복도 SDK와 판정이 달랐다.
+- 원인: 미들웨어가 토큰을 직접 파싱하고 `JwtTokenVerifier`만 불렀다. verifier는 `leeway_seconds=30` 안의 만료 토큰을 받아 주지만, SDK `BearerAuthBackend.authenticate`는 `expires_at < now`를 따로 엄격하게 보고, 헤더도 첫 번째 것의 `"Bearer "` 7자만 잘라 쓴다.
+- 해결: 미들웨어가 SDK의 `BearerAuthBackend(verifier).authenticate(HTTPConnection(scope))`를 그대로 호출하게 바꿨다. 같은 요청에서 SDK가 토큰을 다시 검증하지 않도록 `auth.request_memo()`(ContextVar)로 결과를 재사용한다.
+- 복구: 없음
+- 확인: `uv run pytest tests/test_server.py::test_admission_agrees_with_sdk_on_what_is_a_valid_token tests/test_server.py::test_token_is_verified_once_per_request -q`
+- 관련: src/query_gateway/server.py `AdmissionMiddleware`, src/query_gateway/auth.py. 참고: SDK 단계에서 만료는 leeway 없이 판정되므로 `auth.leeway_seconds`는 사실상 `nbf`/`iat`에만 의미가 있다.

@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Awaitable
 from typing import Any, TypeVar
 
 from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser, BearerAuthBackend
 from mcp.server.auth.routes import build_resource_metadata_url, create_protected_resource_routes
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import Context, MCPServer
@@ -24,13 +25,13 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import Tool as MCPTool
 from pydantic import AnyHttpUrl
 from starlette.applications import Starlette
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import PlainTextResponse
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from query_gateway.audit import JsonlSink
-from query_gateway.auth import JwtTokenVerifier
+from query_gateway.auth import JwtTokenVerifier, request_memo
 from query_gateway.authz import resolve_access, visible_tools
 from query_gateway.backends import Backend, build_backend
 from query_gateway.config import GatewayConfig, ServiceConfig
@@ -96,7 +97,7 @@ def build_app(cfg: GatewayConfig, *, backends: dict[str, Backend] | None = None)
         servers.append(server)
         metadata_url = build_resource_metadata_url(resource_url)
         admission = AdmissionMiddleware(
-            sub_app, cfg=cfg, svc=svc, verifier=verifier, metadata_url=metadata_url
+            sub_app, cfg=cfg, svc=svc, verifier=verifier, metadata_url=metadata_url, gateway=service
         )
         routes.append(Mount(f"/svc/{svc.name}", app=admission))
         # RFC 9728 discovery lives at the host root, outside the mounted sub-app.
@@ -127,7 +128,9 @@ class AdmissionMiddleware:
     """Reject a valid token whose groups map to no role of this service with HTTP 403 (FR-1.3).
 
     Requests without a token, or with a token that does not verify, pass through untouched so the
-    SDK's own middleware answers 401 with the resource metadata hint.
+    SDK's own middleware answers 401 with the resource metadata hint. The token is read and checked
+    with the SDK's own BearerAuthBackend, so both layers always agree on what counts as valid, and
+    the per-request memo makes the SDK reuse this verification instead of repeating it.
     """
 
     def __init__(
@@ -138,39 +141,53 @@ class AdmissionMiddleware:
         svc: ServiceConfig,
         verifier: JwtTokenVerifier,
         metadata_url: AnyHttpUrl,
+        gateway: GatewayService,
     ) -> None:
         self.app = app
         self._cfg = cfg
         self._svc = svc
-        self._verifier = verifier
+        self._backend = BearerAuthBackend(verifier)
         self._metadata_url = metadata_url
+        self._gateway = gateway
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http":
-            err = await self._denied(scope)
-            if err is not None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        with request_memo():
+            denied = await self._denied(scope)
+            if denied is not None:
+                identity, err = denied
+                self._gateway.record_http_rejection(identity, self._svc.name, err)
                 await self._send_403(send, err)
                 return
-        await self.app(scope, receive, send)
+            await self.app(scope, receive, send)
 
-    async def _denied(self, scope: Scope) -> GatewayError | None:
-        header = dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1")
-        scheme, _, credential = header.partition(" ")
-        if scheme.lower() != "bearer" or not credential.strip():
-            return None
-        verified = await self._verifier.verify_token(credential.strip())
-        if verified is None or verified.claims is None:
-            return None
+    async def _denied(self, scope: Scope) -> tuple[Identity, GatewayError] | None:
         try:
+            result = await self._backend.authenticate(HTTPConnection(scope))
+            if result is None:
+                return None
+            user = result[1]
+            claims = user.access_token.claims if isinstance(user, AuthenticatedUser) else None
+            if claims is None:
+                return None
             identity = Identity.from_claims(
-                verified.claims,
+                claims,
                 user_claim=self._cfg.auth.user_claim,
                 groups_claim=self._cfg.auth.groups_claim,
                 chat_id="",
             )
+        except Exception:  # never turn an auth problem into a 500 here; the SDK decides
+            log.exception("admission check failed")
+            return None
+        try:
             resolve_access(identity, self._svc, self._cfg.limits)
         except GatewayError as err:
-            return err if err.code is Code.FORBIDDEN_SERVICE else None
+            if err.code is Code.FORBIDDEN_SERVICE:
+                return identity, err
+        except Exception:
+            log.exception("admission check failed")
         return None
 
     async def _send_403(self, send: Send, err: GatewayError) -> None:

@@ -218,3 +218,78 @@ async def test_metrics_endpoint_only_when_enabled(tmp_path: Path, monkeypatch: p
                 if enabled:
                     assert 'tool="list_schemas",verdict="ok"' in r.text
                     assert "alice" not in r.text
+
+
+def _token_with(groups: list[str], exp_offset: int) -> str:
+    claims = {
+        "sub": "alice",
+        "groups": groups,
+        "iss": "http://issuer.test",
+        "aud": "query-gateway",
+        "exp": int(time.time()) + exp_offset,
+    }
+    return jwt.encode(claims, SECRET, algorithm="HS256")
+
+
+async def test_admission_agrees_with_sdk_on_what_is_a_valid_token(cfg: GatewayConfig) -> None:
+    app = build_app(cfg, backends={"svc_demo": demo_backend(), "svc_ora": demo_backend()})
+    nobody_recently_expired = _token_with(["g-nobody"], -10)  # inside the verifier leeway, but expired
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+            r = await _post(client, {"Authorization": f"Bearer {nobody_recently_expired}"})
+            assert r.status_code == 401  # the client must refresh, not give up
+            r = await _post(client, {"Authorization": f"Bearer  {_token(['g-nobody'])}"})  # two spaces
+            assert r.status_code == 401
+            # duplicate headers: both layers use the first one
+            r = await client.post(
+                "/svc/svc_demo/mcp",
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                headers=[
+                    ("Accept", "application/json, text/event-stream"),
+                    ("Authorization", "Bearer bad"),
+                    ("Authorization", f"Bearer {_token(['g-nobody'])}"),
+                ],
+            )
+            assert r.status_code == 401
+
+
+async def test_403_is_audited_and_counted(cfg: GatewayConfig) -> None:
+    import json
+
+    app = build_app(cfg, backends={"svc_demo": demo_backend(), "svc_ora": demo_backend()})
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+            tok = _token(["g-nobody"])
+            r = await _post(client, {"Authorization": f"Bearer {tok}"})
+            assert r.status_code == 403
+    lines = Path(cfg.logging.audit_path).read_text().splitlines()
+    rec = json.loads(lines[-1])
+    assert rec["tool"] == "<http>" and rec["error_code"] == "GW_FORBIDDEN_SERVICE"
+    assert rec["user"] == "alice" and rec["groups"] == ["g-nobody"]
+    assert tok not in "\n".join(lines)
+
+
+async def test_token_is_verified_once_per_request(
+    cfg: GatewayConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from query_gateway.auth import JwtTokenVerifier
+
+    calls: list[str] = []
+    original = JwtTokenVerifier._verify
+
+    def counting(self: JwtTokenVerifier, token: str):  # type: ignore[no-untyped-def]
+        calls.append(token)
+        return original(self, token)
+
+    monkeypatch.setattr(JwtTokenVerifier, "_verify", counting)
+    app = build_app(cfg, backends={"svc_demo": demo_backend(), "svc_ora": demo_backend()})
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+            await _rpc(client, _token(["g-viewer"]), "tools/list", {})
+            assert len(calls) == 1
+            calls.clear()
+            r = await _post(client, {"Authorization": "Bearer not.a.jwt"})
+            assert r.status_code == 401 and len(calls) == 1

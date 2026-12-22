@@ -8,8 +8,12 @@ Both modes check signature, `exp`, `iss` and `aud`.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import logging
 import os
+from collections.abc import Iterator
+from contextvars import ContextVar
 from typing import Any
 
 import jwt
@@ -18,6 +22,18 @@ from mcp.server.auth.provider import AccessToken
 from query_gateway.config import AuthConfig
 
 log = logging.getLogger(__name__)
+# Results of verify_token within one HTTP request, keyed by a hash of the token (see request_memo).
+_memo: ContextVar[dict[str, AccessToken | None] | None] = ContextVar("token_memo", default=None)
+
+
+@contextlib.contextmanager
+def request_memo() -> Iterator[None]:
+    """Verify each token at most once while handling one request (admission check + SDK auth)."""
+    reset = _memo.set({})
+    try:
+        yield
+    finally:
+        _memo.reset(reset)
 
 
 class JwtTokenVerifier:
@@ -59,6 +75,16 @@ class JwtTokenVerifier:
         return claims
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        memo = _memo.get()
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        if memo is not None and digest in memo:
+            return memo[digest]
+        result = self._verify(token)
+        if memo is not None:
+            memo[digest] = result
+        return result
+
+    def _verify(self, token: str) -> AccessToken | None:
         try:
             claims = self.decode(token)
         except Exception as exc:  # any failure, including JWKS fetch or key-type errors, means 401

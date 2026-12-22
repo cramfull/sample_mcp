@@ -35,7 +35,7 @@ _RULES: tuple[tuple[str, Code, str], ...] = (
         r"syntax error|mismatched input|ORA-00904|ORA-00933|ORA-00936|column .* cannot be resolved|"
         r"line \d+:\d+:",
         Code.DB_SYNTAX_ERROR,
-        "Fix the SQL using the column names from describe_table.",
+        "Call describe_table again (the table may have changed) and fix the SQL using its column names.",
     ),
 )
 
