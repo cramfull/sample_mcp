@@ -1,4 +1,4 @@
-# 코드 설명서 (gateway-skeleton)
+# 코드 설명서 (gateway-skeleton + gateway-hardening)
 
 이 문서는 `src/query_gateway/` 아래 각 모듈이 무엇을 하는지, 모듈끼리 어떻게 연결되는지 설명합니다.
 대상 버전: 브랜치 `feat/gateway-hardening`(P1 읽기 전용 뼈대 + 보호 장치). 손으로 옮길 때의 순서와 주의점은 [수기 이식 가이드](porting-guide.ko.md)를 보세요.

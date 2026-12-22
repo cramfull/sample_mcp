@@ -4,7 +4,7 @@ Open WebUI 기반 자연어 운영 에이전트가 데이터베이스를 조회�
 사용자가 닿을 수 있는 유일한 입구이며, 뒤쪽의 DB MCP(trino-mcp, oracle-mcp)나 자체 실행기로 승인된 쿼리만 넘깁니다.
 
 > 현재 상태: **뼈대(P1 읽기 전용)**. 실제 IdP·DB 연동은 아직 없고, 가짜(fake) 뒷단으로 동작합니다.
-> 요구사항은 [`docs/requirements.ko.md`](docs/requirements.ko.md), 설계는 [`openspec/changes/gateway-skeleton/`](openspec/changes/gateway-skeleton/)에 있습니다.
+> 요구사항은 [`docs/requirements.ko.md`](docs/requirements.ko.md), 현재 스펙은 [`openspec/specs/`](openspec/specs/), 진행 중인 설계는 [`openspec/changes/`](openspec/changes/)(끝난 변경은 `archive/`)에 있습니다.
 
 ## 하는 일
 
@@ -59,5 +59,7 @@ uv run mypy src
 
 - [코드 설명서](docs/code-guide.ko.md): 모듈별 역할과 주요 흐름
 - [수기 이식 가이드](docs/porting-guide.ko.md): 다른 환경에 손으로 옮길 때의 순서, 핵심 포인트, 함정, 점검표
-- [시나리오 목록](docs/scenarios/gateway-skeleton.ko.md): 작업 단위별 자연어 질문 시나리오와 예상 동작
+- 시나리오 목록: 작업 단위별 자연어 질문 시나리오와 예상 동작
+  - [뼈대](docs/scenarios/gateway-skeleton.ko.md)
+  - [보호 장치](docs/scenarios/gateway-hardening.ko.md)
 - [요구사항](docs/requirements.ko.md), [오류 기록(MEMORY.md)](MEMORY.md)
