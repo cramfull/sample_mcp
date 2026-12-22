@@ -38,7 +38,7 @@ Loop 3 ⇄ 4 until the reviewer has no blocking findings, at most 3 rounds. Then
   - If `gh` is not authenticated, push anyway, then ask the user to run `! gh auth login` and give them the compare URL.
 - **Never merge** PRs, never force-push `main`, and never delete remote branches. The user merges.
 - **After a merge** (the user says so, or the SessionStart notice lists it): dispatch `verifier` with the PR number. If verification fails, tell the user and propose a `fix/` branch.
-- Follow the Git rules in CLAUDE.md (SHA-256 repository, no secrets).
+- Follow the Git rules and the public-repository hygiene rules in CLAUDE.md (the pre-commit guard must pass; never use `--no-verify`).
 
 ## Rules
 - Give each sub-agent a self-contained brief: the goal, the relevant FR ids, the files and paths involved, the acceptance criteria, and what to return. Sub-agents start without your context.

@@ -139,7 +139,7 @@ Only the main session can dispatch sub-agents, so start a session as the orchest
 
 ## Git
 
-- Remote: `origin` = `https://github.com/cramfull/sample_mcp.git` (public). The default branch is `main`. After cloning, run `git config core.hooksPath scripts/git-hooks`. The repository uses the **SHA-256 object format**, so a fresh `git init` (SHA-1) cannot fetch from it: always `git clone` (see MEMORY.md M-0001).
+- Remote: `origin` = `https://github.com/cramfull/sample_mcp.git` (public). The default branch is `main`. After cloning, run `git config core.hooksPath scripts/git-hooks`. The repository was recreated on 2026-12-23 in **SHA-1 format** (see MEMORY.md M-0001, M-0002). Check `git rev-parse --show-object-format` if a push fails with a hash-algorithm error.
 - Never commit directly to `main`. Work on a branch named `<type>/<short-name>` (`feat/`, `fix/`, `chore/`, `docs/`, `test/`). For OpenSpec work, use the change name (for example `feat/query-guard`), and open a PR to `main`.
 - Commits use Conventional Commits (`feat(guard): require bounded partition predicate`). Keep each commit to one logical change, with its tests.
 - Never commit secrets, `.env` files or `.claude/settings.local.json` (covered by `.gitignore`).

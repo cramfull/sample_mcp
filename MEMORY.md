@@ -44,10 +44,25 @@ grep -n "^### " MEMORY.md                        # 전체 항목 목록
 ### M-0001 원격 저장소가 SHA-256 형식이라 로컬(SHA-1) 저장소와 연결되지 않음
 - 날짜: 2026-12-23
 - 태그: git, tooling
-- 상태: 해결
+- 상태: M-0002로 대체 (저장소를 SHA-1로 다시 만듦)
 - 증상: `git ls-remote`가 보여 준 해시가 64자리였다(원격 main `1e53549...`). 로컬에서 `git init`으로 만든 저장소는 `git rev-parse --show-object-format` 결과가 `sha1`이라 원격과 히스토리를 공유할 수 없다.
 - 원인: GitHub 저장소 `cramfull/sample_mcp`가 SHA-256 오브젝트 형식으로 만들어졌다. Git은 SHA-1 저장소와 SHA-256 저장소 사이의 fetch/push를 지원하지 않는다.
 - 해결: 로컬에 커밋이 없었으므로 원격을 `git clone`하고, 기존 `.git`(기본 설정만 있음)을 백업한 뒤 클론의 `.git`으로 바꿨다. 작업 파일은 그대로 두었다.
 - 복구: 새 환경에서는 `git init`을 쓰지 말고 `git clone https://github.com/cramfull/sample_mcp.git`를 쓴다. 꼭 init해야 하면 `git init --object-format=sha256`을 쓴다.
 - 확인: `git rev-parse --show-object-format` → `sha256`, `git status -sb` → `## main...origin/main`
 - 관련: CLAUDE.md "Git"
+
+### M-0002 공개 저장소에 내부 정보가 올라가 저장소를 다시 만듦 (SHA-256 → SHA-1)
+- 날짜: 2026-12-23
+- 태그: git, tooling
+- 상태: 해결
+- 증상: 공개 저장소의 기능 브랜치 커밋에 내부 서비스 이름, 내부 문서 제목, 참고 저장소 이름이 들어갔다. 저장소를 지우고 다시 만든 뒤 push하자 `fatal: the receiving end does not support this repository's hash algorithm`가 났다.
+- 원인: force-push만으로는 예전 커밋이 GitHub 활동 기록과 커밋 주소로 계속 보일 수 있다. `gh repo create`로 만든 새 저장소는 SHA-1 형식이라 SHA-256 로컬 저장소를 받지 못한다.
+- 해결:
+  - `gh auth refresh -h github.com -s delete_repo` → `gh repo delete` → `gh repo create --public`
+  - 로컬 `.git`을 백업하고 `git init -b main`(SHA-1)으로 다시 만들었다.
+  - Initial commit은 원래 작성자와 날짜로 다시 만들고, 설정 커밋 하나를 다시 만들었다.
+  - 내부 정보는 `docs/internal/`(git 제외)로 옮기고, `scripts/git-hooks/pre-commit`이 금지어를 막게 했다.
+- 복구: 클론한 뒤 `git config core.hooksPath scripts/git-hooks`를 실행하고, `docs/internal/`은 담당자에게 따로 받는다(git에 없음).
+- 확인: `git rev-parse --show-object-format` → `sha1`, `git grep -i <금지어> $(git rev-list --all)` → 결과 없음
+- 관련: M-0001, CLAUDE.md "Public repository hygiene"
