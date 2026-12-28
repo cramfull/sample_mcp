@@ -66,3 +66,47 @@ grep -n "^### " MEMORY.md                        # 전체 항목 목록
 - 복구: 클론한 뒤 `git config core.hooksPath scripts/git-hooks`를 실행하고, `docs/internal/`은 담당자에게 따로 받는다(git에 없음).
 - 확인: `git rev-parse --show-object-format` → `sha1`, `git grep -i <금지어> $(git rev-list --all)` → 결과 없음
 - 관련: M-0001, CLAUDE.md "Public repository hygiene"
+
+### M-0003 MCP 요청이 421 Misdirected Request로 거부됨 (Invalid Host header)
+- 날짜: 2026-12-23
+- 태그: mcp-sdk, server, http
+- 상태: 해결
+- 증상: 정상 토큰으로 `POST /svc/<서비스>/mcp`를 보내도 `421 Misdirected Request`, 본문 `Invalid Host header`. 서버 로그에 `mcp.server.transport_security: Invalid Host header: 'test'`.
+- 원인: MCP Python SDK 2.x의 `streamable_http_app()`은 `transport_security`를 주지 않으면 `host="127.0.0.1"` 기본값 때문에 DNS 리바인딩 보호를 켜고 `127.0.0.1:*`, `localhost:*`만 허용한다. httpx 테스트의 `base_url="http://test"`나 실제 배포 호스트 이름은 모두 막힌다.
+- 해결: `ServerConfig.allowed_hosts`·`allowed_origins` 설정을 만들고 `server.py`에서 `TransportSecuritySettings(allowed_hosts=..., allowed_origins=...)`를 `streamable_http_app(..., transport_security=...)`에 넘긴다. 배포 시 실제 호스트 이름과 Open WebUI Origin을 설정에 추가한다.
+- 복구: 없음
+- 확인: `uv run pytest tests/test_server.py -q` (`test_tools_list_and_call_round_trip` 통과, `test_unknown_host_header_rejected`는 421)
+- 관련: docs/porting-guide.ko.md 6절
+
+### M-0004 pre-commit 훅이 `token` 변수에 `get_access_token()`을 대입하는 줄을 비밀값으로 오인해 커밋을 막음
+- 날짜: 2026-12-23
+- 태그: git, pre-commit
+- 상태: 우회
+- 증상: `pre-commit: staged changes look like they contain a secret value.` 금지어나 비밀값이 없는데도 커밋이 막혔다.
+- 원인: 훅의 정규식 `(api[_-]?key|secret|password|token)\s*[:=]\s*["']?[A-Za-z0-9_\-]{16,}`가 `token` 변수 대입문의 오른쪽 `get_access_token`(16자 이상)에 걸린다. 이 기록처럼 문서에 그 줄을 그대로 인용해도 걸린다.
+- 해결: 변수 이름을 `verified = get_access_token()`으로 바꿨다. 훅은 느슨하게 하지 않았고 `--no-verify`도 쓰지 않았다.
+- 복구: 없음
+- 확인: `git diff --cached -U0 | grep -E '^\+' | grep -iE '(api[_-]?key|secret|password|token)\s*[:=]\s*["'"'"']?[A-Za-z0-9_\-]{16,}'` → 결과 없음
+- 관련: scripts/git-hooks/pre-commit
+
+### M-0005 역할 없는 사용자의 "막 만료된 토큰"이 401이 아니라 403이 됨 (게이트웨이 입장 검사와 SDK 인증의 기준 차이)
+- 날짜: 2026-12-23
+- 태그: auth, mcp-sdk
+- 상태: 해결
+- 증상: 403 입장 미들웨어를 넣은 뒤, 10초 전에 만료된 토큰이 403 `insufficient_scope`를 받았다. 클라이언트는 403이면 토큰을 갱신하지 않으므로 갱신 흐름이 깨진다. `Bearer  <토큰>`(공백 두 칸)과 Authorization 헤더 중복도 SDK와 판정이 달랐다.
+- 원인: 미들웨어가 토큰을 직접 파싱하고 `JwtTokenVerifier`만 불렀다. verifier는 `leeway_seconds=30` 안의 만료 토큰을 받아 주지만, SDK `BearerAuthBackend.authenticate`는 `expires_at < now`를 따로 엄격하게 보고, 헤더도 첫 번째 것의 `"Bearer "` 7자만 잘라 쓴다.
+- 해결: 미들웨어가 SDK의 `BearerAuthBackend(verifier).authenticate(HTTPConnection(scope))`를 그대로 호출하게 바꿨다. 같은 요청에서 SDK가 토큰을 다시 검증하지 않도록 `auth.request_memo()`(ContextVar)로 결과를 재사용한다.
+- 복구: 없음
+- 확인: `uv run pytest tests/test_server.py::test_admission_agrees_with_sdk_on_what_is_a_valid_token tests/test_server.py::test_token_is_verified_once_per_request -q`
+- 관련: src/query_gateway/server.py `AdmissionMiddleware`, src/query_gateway/auth.py. 참고: SDK 단계에서 만료는 leeway 없이 판정되므로 `auth.leeway_seconds`는 사실상 `nbf`/`iat`에만 의미가 있다.
+
+### M-0006 CI의 `ruff format --check`가 문서(.md) 때문에 실패함
+- 날짜: 2026-12-29
+- 태그: ci, tooling
+- 상태: 해결
+- 증상: PR CI의 "Lint and format" 단계가 `1 file would be reformatted, 67 files already formatted`로 실패했다. 로컬 `ruff check .`와 pytest는 통과했다.
+- 원인: 이 저장소의 ruff(0.17.x)는 마크다운 파일 안의 ```python 코드 블록도 포맷 검사한다. 새 문서 `docs/tools-reference.ko.md`의 코드 예시가 줄 길이·줄바꿈 규칙에 맞지 않았다. 커밋 전에 `ruff check`만 돌리고 `ruff format --check`를 빠뜨렸다.
+- 해결: `uv run ruff format docs/tools-reference.ko.md`로 코드 블록을 고쳤다. 내용은 바뀌지 않는다.
+- 복구: 없음
+- 확인: `uv run ruff check . && uv run ruff format --check .` → `All checks passed!`, `68 files already formatted`
+- 관련: .github/workflows/ci.yml. 문서에 파이썬 코드 예시를 넣었으면 커밋 전에 반드시 `ruff format --check .`까지 돌린다.

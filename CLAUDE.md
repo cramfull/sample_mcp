@@ -86,19 +86,19 @@ Design rules that cut across modules:
 
 ## Tech stack and commands
 
-Proposed stack, to be confirmed in the design phase: Python 3.12, `uv`, the official MCP Python SDK, `sqlglot` (SQL parsing and dialects), `pydantic`, `pytest`, `ruff`, `mypy`. Use docker compose (Trino plus Oracle Free) for local integration tests.
-
-The project is not scaffolded yet. Update this section once it is. Intended commands:
+Stack: Python 3.12, `uv`, MCP Python SDK **2.4.x** (`MCPServer`, not `FastMCP`), `sqlglot` 30.x, `pydantic` 2, `PyJWT`, `pytest` + `pytest-asyncio` (auto mode), `ruff`, `mypy --strict` (pydantic plugin). Docker compose (Trino plus Oracle Free) for integration tests is planned, not set up yet.
 
 ```bash
 uv sync                                  # install
-uv run pytest                            # all tests
-uv run pytest tests/path/test_x.py::test_name -q   # single test
-uv run pytest -m "not integration"       # unit tests only (no docker)
+uv run pytest -q                         # all unit tests (no external systems)
+uv run pytest tests/test_guard.py::test_open_range_rejected -q   # single test
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src
-docker compose up -d                     # local Trino/Oracle for integration tests
+GATEWAY_CURSOR_SECRET=... GATEWAY_DEV_JWT_SECRET=... uv run python -m query_gateway --config config/example.yaml
+GATEWAY_DEV_JWT_SECRET=... uv run python scripts/dev_token.py --user alice --groups svc-demo-analyst
 ```
+
+Code map (`src/query_gateway/`; details in `docs/code-guide.ko.md`): `server.py` mounts one `MCPServer` per service at `/svc/<service>/mcp` behind `AdmissionMiddleware` (HTTP 403 for a valid token with no role; it judges tokens with the SDK's `BearerAuthBackend`, never its own parsing) and turns `GatewayError` into `ToolError` JSON; `service.py` holds the tool logic (framework-free, unit-tested through `tests/conftest.py::Harness`); `guard.py` is the SQL check (allow-list of AST root types, tables from the whole AST, partition bounds from AND-ed literal predicates only, LIMIT = cap + 1); `authz.py` maps groups to the first matching role; `state.py` / `results.py` keep chat state, the rate limiter, cached results and HMAC cursors in memory (single replica only); `metrics.py` renders Prometheus text without user labels; `backends/` has the fake backend plus stubs pending the P0 impersonation check. The pre-commit secret check matches `token = ...` style lines; name such variables differently (for example `verified = get_access_token()`).
 
 ## How work is done in this repo
 
@@ -113,7 +113,7 @@ docker compose up -d                     # local Trino/Oracle for integration te
 | `architect` | Module, tool and contract design; OpenSpec design and tasks | no (specs only) |
 | `implementer` | Code for one task at a time, TDD | yes |
 | `reviewer` | Correctness and security review against this file | no |
-| `tester` | Unit, integration and scenario tests; runs suites | tests only |
+| `tester` | Static checks only (ruff, mypy, reading code; never runs tests) and a per-unit scenario catalog in `docs/scenarios/*.ko.md`, including natural-language questions | scenario docs only |
 | `doc-writer` | README, docs, tool reference, MEMORY.md hygiene | docs only |
 | `verifier` | Post-merge verification of `main` in an isolated worktree; reports on the PR (Korean) with the label `verified` / `verify-failed` | no |
 
