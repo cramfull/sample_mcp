@@ -59,6 +59,7 @@ uv run mypy src
 
 - [코드 설명서](docs/code-guide.ko.md): 모듈별 역할과 주요 흐름
 - [수기 이식 가이드](docs/porting-guide.ko.md): 다른 환경에 손으로 옮길 때의 순서, 핵심 포인트, 함정, 점검표
+- [MCP 툴 코드 설명서](docs/tools-reference.ko.md): 툴 7개의 코드와 줄별 설명, 호출 예시
 - 시나리오 목록: 작업 단위별 자연어 질문 시나리오와 예상 동작
   - [뼈대](docs/scenarios/gateway-skeleton.ko.md)
   - [보호 장치](docs/scenarios/gateway-hardening.ko.md)
