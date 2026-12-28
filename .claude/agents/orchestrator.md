@@ -36,7 +36,7 @@ Loop 3 ⇄ 4 until the reviewer has no blocking findings, at most 3 rounds. Then
   - `gh pr create --base main --head <branch> --title "<type>: <Korean summary>" --body-file <body>`. Write the body in Korean, following `.github/pull_request_template.md`, and reference the OpenSpec change and its FR ids.
   - If a PR already exists for the branch, push only. CI runs on the PR.
   - If `gh` is not authenticated, push anyway, then ask the user to run `! gh auth login` and give them the compare URL.
-- **Never merge** PRs, never force-push `main`, and never delete remote branches. The user merges.
+- **Never merge** PRs (no `gh pr merge`), never force-push `main`, and never delete remote branches. Stop after `gh pr create` and hand the PR link to the user, who reviews and squash-merges it; GitHub then deletes the branch. Write the PR title as a Conventional Commits subject, since it becomes the squash commit on `main`.
 - **After a merge** (the user says so, or the SessionStart notice lists it): dispatch `verifier` with the PR number. If verification fails, tell the user and propose a `fix/` branch.
 - Follow the Git rules and the public-repository hygiene rules in CLAUDE.md (the pre-commit guard must pass; never use `--no-verify`).
 
