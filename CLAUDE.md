@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A natural-language **operations agent** built on Open WebUI. This repository builds the **custom query-gateway MCP server** that sits *in front of* the database MCP servers (trino-mcp, oracle-mcp). It:
 
-1. Authenticates the Open WebUI user against the company identity system (SSO/OIDC, LDAP) and maps their groups to database permissions (SELECT / INSERT / UPDATE / DELETE, per service, per schema).
+1. Authenticates the Open WebUI user against the existing identity system (SSO/OIDC, LDAP) and maps their groups to database permissions (SELECT / INSERT / UPDATE / DELETE, per service, per schema).
 2. Gives the agent the context it needs **before** it writes SQL: the service's databases, table DDL, partition keys and column descriptions.
 3. Checks every AI-generated query: the statement type is allowed, tables are registered, a partition predicate is present and narrow, only the needed columns are selected, and there is a row limit.
 4. Forwards approved queries, **acting as an MCP client**, to the right backend MCP server, then caps and paginates the results.
@@ -21,10 +21,10 @@ The full requirements are in `docs/requirements.md` (Korean version for the owne
 ## Key decisions (2026-12-23; full list in `docs/requirements.md` §6a)
 
 - Open WebUI: latest version with branding kept; native MCP over streamable HTTP.
-- Auth: the gateway is an **OAuth 2.1 resource server** that validates tokens from the company IdP (SSO plus LDAP). Open WebUI connects with per-user OAuth 2.1. Keep the IdP pluggable (issuer, JWKS, group-claim mapping in config). Local tests use a stand-in IdP.
+- Auth: the gateway is an **OAuth 2.1 resource server** that validates tokens from the production IdP (SSO plus LDAP). Open WebUI connects with per-user OAuth 2.1. Keep the IdP pluggable (issuer, JWKS, group-claim mapping in config). Local tests use a stand-in IdP.
 - **Per-user data permissions differ within a group**, so per-user delegation to the DB is mandatory (Trino impersonation, Oracle proxy authentication). Never fall back to shared per-role accounts.
 - Trino backend: txn2/mcp-trino (Apache-2.0). Whether it supports per-user impersonation is the first P0 check. If it doesn't, extend it through `QueryInterceptor` or use the own executor. Oracle: own executor is likely.
-- LLM: in-house local LLM, called with a configured endpoint, API key and model name (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` in `.env`, never committed).
+- LLM: self-hosted local LLM, called with a configured endpoint, API key and model name (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` in `.env`, never committed).
 - Conversation log (FR-12): answers stored verbatim as `VARCHAR`; audit and conversation logs are kept for 6 months.
 - Limits: 1,000 rows / 100 per page / 31 days / 3 retries.
 - **Free only:** no paid APIs, SaaS or paid CI features. Don't add dependencies or services that need a paid plan.

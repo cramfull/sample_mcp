@@ -25,8 +25,8 @@ Start read-only and expand step by step (internal planning document).
 
 ## 3. Functional requirements
 
-### FR-1 Authentication (company identity)
-- FR-1.1 Authenticate every request through the company IdP: SSO via OIDC/OAuth2, or LDAP (directly or through an IdP such as Keycloak that federates LDAP). Verify tokens against the IdP's JWKS (RS256/ES256), including `iss`, `aud` and `exp`.
+### FR-1 Authentication (existing identity system)
+- FR-1.1 Authenticate every request through the production IdP: SSO via OIDC/OAuth2, or LDAP (directly or through an IdP such as Keycloak that federates LDAP). Verify tokens against the IdP's JWKS (RS256/ES256), including `iss`, `aud` and `exp`.
 - FR-1.2 Extract the user id and groups from the verified token only. Never accept identity from tool arguments.
 - FR-1.3 Missing or invalid token → 401. Valid token but group not permitted for the service endpoint → 403.
 - FR-1.4 Open WebUI must forward the user's identity (required, decided 2026-12-23). Preferred: a verifiable IdP token (per-user OAuth 2.1 on the MCP connection, or SSO token forwarding). If identity arrives only as forwarded headers (`X-OpenWebUI-User-*`, `{{USER_ID}}`), those headers are trusted **only** on requests authenticated as coming from Open WebUI (shared secret or mTLS plus a network policy); otherwise they are rejected. The `X-OpenWebUI-Chat-Id` header is required for chat-scoped state (FR-9).
@@ -135,11 +135,11 @@ Start read-only and expand step by step (internal planning document).
 |---|---|---|
 | OQ-1 | ~~Can the agent workflow be forced into a fixed tool order?~~ **Decided:** hybrid. Safety-critical steps are enforced by the server and the rest is guidance; the retry budget is enforced by the server (FR-7.3, FR-9.2). | The P0 spike still measures how well the chosen model follows the guidance. |
 | OQ-2 | Open WebUI version and identity forwarding. **Decided:** use a commercially usable version, and forwarding the user's token and headers is required. **Decided (D1, D2):** latest version with branding kept, per-user OAuth 2.1. | Native MCP (streamable HTTP) needs v0.6.31 or later, which is after the v0.6.6 branding-clause license; ≤ v0.6.5 is plain BSD-3 but has no native MCP. MCP connections support per-user OAuth 2.1 and custom headers with `{{USER_ID}}`/`{{CHAT_ID}}` placeholders. OpenAPI tool servers can forward the user's SSO token. `ENABLE_FORWARD_USER_INFO_HEADERS` adds the `X-OpenWebUI-User-*` and `X-OpenWebUI-Chat-Id` headers. Verify all of this against the pinned version in P0. |
-| OQ-3 | IdP, protocol and group claims | **Partly decided (D2, D3):** company SSO plus LDAP, OAuth 2.1. The claim shape is unknown and stays configurable. |
+| OQ-3 | IdP, protocol and group claims | **Partly decided (D2, D3):** existing SSO plus LDAP, OAuth 2.1. The claim shape is unknown and stays configurable. |
 | OQ-4 | Do per-user DB permissions differ within a group? | **Decided (D4):** yes. Per-user delegation is mandatory. |
 | OQ-5 | Which backend MCP implementations and versions? | **Decided (D5):** txn2 for Trino. The owner assumed MIT for both. Checked 2026-12-23 against secondary sources, not yet against the LICENSE files: tuannvm/mcp-trino is MIT, but its GitHub repo returned 404 in 2026-12 (maintenance risk); txn2/mcp-trino is Apache-2.0 (keep the NOTICE); oracle/mcp (oracle-db-mcp-java-toolkit) is UPL-1.0. All three allow commercial use and modification. Confirm the LICENSE file at the pinned tag. |
 | OQ-6 | Proxy (gateway is an MCP client of trino-mcp/oracle-mcp) or own executor (gateway talks to the DB through an internal executor)? | The brief prefers proxy. The proxy reuses the community MCPs, but they lack EXPLAIN-based checks, per-role accounts and identity propagation, and they have fixed timeouts and no pagination. The own executor gives full control, but we maintain the DB access code. Proposal: one `Backend` interface with both adapters; the P0 spike decides per engine. |
-| OQ-7 | LLM hosting | **Decided (D6):** in-house local LLM, configured by endpoint, API key and model name. Tool-calling support is still to be verified. |
+| OQ-7 | LLM hosting | **Decided (D6):** self-hosted local LLM, configured by endpoint, API key and model name. Tool-calling support is still to be verified. |
 | OQ-8 | Language/stack confirmation | Proposed: Python 3.12, MCP Python SDK, sqlglot. |
 | OQ-9 | Default limits | **Decided (D7):** 1,000 / 100 / 31 days / 3 |
 | OQ-10 | Store and retention for the audit and conversation logs | **Decided (D10, D11):** PostgreSQL, 6 months, answers stored as VARCHAR. Security-team requirements will be added once known. |
@@ -149,11 +149,11 @@ Start read-only and expand step by step (internal planning document).
 | Id | Decision | Design impact |
 |---|---|---|
 | D1 | Open WebUI: **latest version, branding kept** | Native MCP (streamable HTTP, ≥ v0.6.31). Pin the version and keep an upgrade policy. |
-| D2 | Auth: **company security + OAuth 2.1** | The gateway is an OAuth 2.1 resource server: it publishes protected-resource metadata and validates IdP tokens. The Open WebUI MCP connection uses per-user OAuth 2.1. |
-| D3 | The IdP is the company SSO plus its own LDAP; details are unknown, so build first | Make authentication pluggable: OIDC issuer, JWKS, group-claim name and mapping are all config. Local tests use a stand-in IdP (for example Keycloak in dev mode) and don't reproduce the company permission model. |
+| D2 | Auth: **existing security system + OAuth 2.1** | The gateway is an OAuth 2.1 resource server: it publishes protected-resource metadata and validates IdP tokens. The Open WebUI MCP connection uses per-user OAuth 2.1. |
+| D3 | The IdP is an existing SSO plus a self-managed LDAP; details are unknown, so build first | Make authentication pluggable: OIDC issuer, JWKS, group-claim name and mapping are all config. Local tests use a stand-in IdP (for example Keycloak in dev mode) and don't reproduce the production permission model. |
 | D4 | **Data visibility differs per person within a group** | Per-user delegation to the DB is mandatory: Trino impersonation and Oracle proxy authentication. |
 | D5 | Trino backend MCP: **txn2/mcp-trino** | Apache-2.0 (keep the NOTICE). The reference research did not find impersonation in txn2's code, which may conflict with D4. Verify this first in P0. Fallbacks: extend txn2 as a Go library (it has a `QueryInterceptor` extension point), or use the own executor for Trino. |
-| D6 | LLM: **in-house local LLM**, called with a configured endpoint, API key and model name | No data leaves the company. Config keys: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, kept only in `.env` (gitignored) or a Secret. Evaluate tool-calling support and quality in P0. |
+| D6 | LLM: **self-hosted local LLM**, called with a configured endpoint, API key and model name | No data leaves the private network. Config keys: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, kept only in `.env` (gitignored) or a Secret. Evaluate tool-calling support and quality in P0. |
 | D7 | Limits: 1,000 rows / 100 per page / 31 days max range / 3 retries | FR-4.4, FR-5, FR-7.3 |
 | D8 | **Everything must be free** | No paid APIs or SaaS. CI runs within the free GitHub Actions allowance. No Claude-powered review in GitHub Actions (it would need a paid API key); post-merge verification is done by the local `verifier` agent. |
 | D9 | Add conversation/query logging | FR-12 |
@@ -175,7 +175,7 @@ The Oracle toolkit's support for proxy authentication is unverified, so an own e
 >
 > 1. 사용자(openwebui)의 계정이나 권한에 따라 사용할 수 있는 db 관련 권한을 분리할 것임 (select, insert, update, delete 등)
 > 2. 한번에 조회할 수 있는 양을 제한(혹은 조절)할거임. (무조건 limit 몇까지만 조회라던지, pagination처리한다던지, 조회 가능한 쿼리를 함께 제공한다던지)
-> 3. 사내의 인증체계 (sso, ldap 과같은 기존 운영체계)를 적용하고자함
+> 3. 기존 인증체계 (sso, ldap 과같은 기존 운영체계)를 적용하고자함
 > 4. trino-mcp, oracle-mcp, k8s-mcp, spark-history-server-mcp 등의 mcp들을 활용하고자하는데, 현재는 db 관련인 trino, oracle 등의 mcp의 앞단에서 동작하는 custom mcp를 설계, 구성하고자함. 해당 custom mcp를 통한 권한 검증 이후, 가용 가능한 해당 뒷단 mcp server로 client로서 요청하는 구조를 생각함.
 > 5. mcp로 만드는 tool은 기능단 단위 조각으로 나누어서 명확하게 활용할 수 있게 구성
 > 6. agent의 workflow를 mcp의 특정 순서로 이어지게할 수 있는지 따로 확인 필요(예, 오늘 적재된 데이터 확인해줘. 해당 서비스 계정 권한 확인 -> 해당 서비스의 db 리스트 확인 -> 각 db의 테이블의 ddl 확인 -> describe 정보라던지 query 구성에 필요한 내용을 가지고 agent가 query생성 -> trino mcp로 query 요청 -> 결과 응답 -> 응답된 결과 받음 -> (성공시) 해당 결과를 기반으로 agent가 응답생성 / (실패시) 오류코드_해당 mcp라던지, db에서 응답된 오류코드나 query 재생성에 도움이 될 내용들을 응답 (-> agent가 해당응답을 가지고 query 재생성 시도(n회 지정 등)) 이런 흐름을 생각해봤어.

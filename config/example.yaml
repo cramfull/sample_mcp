@@ -1,5 +1,5 @@
 # Example gateway config for local development (fake backend, static dev tokens).
-# Real deployments: auth.mode=jwks with the company IdP, and real backends (after the P0 spike).
+# Real deployments: auth.mode=jwks with the production IdP, and real backends (after the P0 spike).
 server:
   host: 127.0.0.1
   port: 8000

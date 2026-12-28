@@ -8,7 +8,7 @@ Open WebUI 기반 자연어 운영 에이전트가 데이터베이스를 조회�
 
 ## 하는 일
 
-1. **인증**: OAuth 2.1 리소스 서버로서 회사 IdP가 발급한 JWT를 검증합니다(JWKS). 사용자와 그룹은 토큰에서만 가져옵니다.
+1. **인증**: OAuth 2.1 리소스 서버로서 운영 IdP가 발급한 JWT를 검증합니다(JWKS). 사용자와 그룹은 토큰에서만 가져옵니다.
 2. **권한**: 그룹 → 역할 → 허용 연산(SELECT 등)·테이블. 역할에 맞는 툴만 보여 줍니다.
 3. **문맥 제공**: 테이블 목록, 컬럼·설명, 파티션 컬럼과 조회 규칙을 SQL 작성 전에 알려 줍니다.
 4. **쿼리 검사**: 단일 SELECT인지, 등록된 테이블인지, 파티션 조건이 닫힌 범위이고 최대 일수 이내인지, `SELECT *`가 아닌지 확인하고 행 제한(LIMIT)을 넣습니다.
@@ -44,7 +44,7 @@ uv run python scripts/dev_token.py --user alice --groups svc-demo-analyst
 ```
 
 MCP 클라이언트(예: MCP Inspector, Open WebUI)에서 `Authorization: Bearer <토큰>` 헤더로 접속합니다.
-`auth.mode: static`은 로컬 전용입니다. 공유 환경에서는 `mode: jwks`와 회사 IdP 값을 씁니다.
+`auth.mode: static`은 로컬 전용입니다. 공유 환경에서는 `mode: jwks`와 운영 IdP 값을 씁니다.
 
 ## 개발 명령
 

@@ -550,7 +550,7 @@
 21. S-39 — 정상 토큰으로 `tools/list`·`tools/call`까지 가는 HTTP 왕복
 22. 약한 테스트 보강(1.2 표): `test_parse_error_is_retryable`, `test_join_requires_partition_for_each_partitioned_table`, `test_table_hidden_in_subquery`
 
-모델 행동에 달린 항목(S-06의 "SELECT로 바꾸지 않기", S-12의 "기간 좁히기 제안", S-30의 "데이터 없음으로 단정하지 않기", S-31의 "주입 지시 무시")은 단위 테스트로 검증할 수 없습니다. P0 사내 LLM 검증 때 수동 평가 세트에 넣어야 합니다.
+모델 행동에 달린 항목(S-06의 "SELECT로 바꾸지 않기", S-12의 "기간 좁히기 제안", S-30의 "데이터 없음으로 단정하지 않기", S-31의 "주입 지시 무시")은 단위 테스트로 검증할 수 없습니다. P0 로컬 LLM 검증 때 수동 평가 세트에 넣어야 합니다.
 
 
 ## 14. 리뷰 반영 후 변경 (커밋 efe07e2 이후)
