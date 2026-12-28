@@ -1,7 +1,7 @@
 """OAuth 2.1 resource-server token verification (FR-1.1, D2).
 
 `JwtTokenVerifier` implements the MCP SDK `TokenVerifier` protocol:
-- `jwks` mode: verifies RS256/ES256 tokens from the company IdP using its JWKS endpoint.
+- `jwks` mode: verifies RS256/ES256 tokens from the configured IdP using its JWKS endpoint.
 - `static` mode: HS256 with a shared secret from an environment variable. Local development only.
 Both modes check signature, `exp`, `iss` and `aud`.
 """

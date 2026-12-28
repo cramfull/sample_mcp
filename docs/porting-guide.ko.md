@@ -1,6 +1,6 @@
 # 수기 이식 가이드 (gateway-skeleton + gateway-hardening)
 
-이 저장소의 코드를 **다른 환경(예: 외부 저장소를 바로 가져올 수 없는 사내망)에 손으로 옮길 때** 보는 문서입니다.
+이 저장소의 코드를 **다른 환경(예: 외부 저장소를 바로 가져올 수 없는 폐쇄망)에 손으로 옮길 때** 보는 문서입니다.
 모듈별 설명은 [코드 설명서](code-guide.ko.md)에 있고, 여기서는 **옮기는 순서, 꼭 지켜야 하는 부분, 버전에 민감한 부분, 옮긴 뒤 점검**을 정리합니다.
 
 ## 1. 준비물과 버전
@@ -13,9 +13,9 @@
 | pydantic | 2.x | `model_validate`, `ConfigDict(extra="forbid", frozen=True)` |
 | PyJWT[crypto] | 2.x | `PyJWKClient`, RS256/ES256에 `cryptography` 필요 |
 | PyYAML, uvicorn, starlette | 최신 | starlette는 mcp가 함께 설치 |
-| 개발용 | pytest, pytest-asyncio, ruff, mypy, httpx, types-pyyaml | 사내에 미러가 없으면 테스트만이라도 pytest로 |
+| 개발용 | pytest, pytest-asyncio, ruff, mypy, httpx, types-pyyaml | 패키지 미러가 없으면 테스트만이라도 pytest로 |
 
-사내 패키지 미러에 위 버전이 없으면, **가장 가까운 버전으로 설치한 뒤 5절의 확인 코드를 먼저 돌려** 노드 이름이 같은지 봅니다.
+로컬 패키지 미러에 위 버전이 없으면, **가장 가까운 버전으로 설치한 뒤 5절의 확인 코드를 먼저 돌려** 노드 이름이 같은지 봅니다.
 
 ## 2. 옮기는 순서 (의존 순서)
 
@@ -49,7 +49,7 @@
 - [ ] `verify_token`은 실패 시 **예외가 아니라 `None`** 을 돌려줘야 SDK가 401을 보냅니다.
 - [ ] 툴 함수 인자에 사용자·그룹·역할·서비스를 **추가하지 않습니다.** 신원은 `get_access_token().claims`에서만.
 - [ ] jwks 모드의 `algorithms`는 비대칭(RS*/PS*/ES*/EdDSA)만 — 설정 검증이 막습니다.
-- [ ] `static` 모드는 로컬 전용. 운영 설정은 `mode: jwks`, `jwks_url`, `issuer`, `audience`를 회사 IdP 값으로.
+- [ ] `static` 모드는 로컬 전용. 운영 설정은 `mode: jwks`, `jwks_url`, `issuer`, `audience`를 운영 IdP 값으로.
 - [ ] 토큰 문자열을 로그·감사 기록·오류 메시지에 넣지 않습니다.
 
 ### 3.2 SQL 검사 (`guard.py`)
@@ -161,14 +161,14 @@ print(
 | `DATE '...'` | `Cast(Literal)` → `_literal_value`가 안쪽 리터럴을 찾음 | 그대로 |
 | `TO_DATE(...)` | `StrToDate(Literal, format)` → 첫 리터럴 사용 | 그대로 |
 
-## 6. 회사 환경에 맞춰 바꿀 설정
+## 6. 운영 환경에 맞춰 바꿀 설정
 
-`config/example.yaml`을 복사해 사내용 설정을 만듭니다(사내 설정 파일은 공개 저장소에 올리지 않습니다).
+`config/example.yaml`을 복사해 운영용 설정을 만듭니다(운영 설정 파일은 공개 저장소에 올리지 않습니다).
 
 | 키 | 바꿀 내용 |
 |---|---|
 | `auth.mode` | `jwks` |
-| `auth.issuer`, `auth.jwks_url`, `auth.audience` | 회사 IdP 값 |
+| `auth.issuer`, `auth.jwks_url`, `auth.audience` | 운영 IdP 값 |
 | `auth.user_claim`, `auth.groups_claim` | IdP가 사용자 ID·그룹을 담는 클레임 이름(예: `preferred_username`, `groups`) |
 | `auth.resource_server_url` | 사용자가 접속하는 게이트웨이의 외부 URL |
 | `server.host/port` | 배포 환경 값 |
@@ -189,7 +189,7 @@ print(
 2. [ ] `python -m query_gateway --config <설정>` 기동, 토큰 없이 `POST /svc/<서비스>/mcp` → **401** 이고 `WWW-Authenticate`에 `resource_metadata`가 있음.
 3. [ ] `GET /.well-known/oauth-protected-resource/svc/<서비스>/mcp` → 200, `resource`가 엔드포인트 URL.
    - 실제 호스트 이름으로 호출해 421이 나오면 `server.allowed_hosts`를 확인합니다.
-4. [ ] 회사 IdP 토큰으로 `tools/list` → 역할에 맞는 툴만 보임. 그 서비스의 그룹이 없는 사용자는 **HTTP 403**(`GW_FORBIDDEN_SERVICE`).
+4. [ ] 운영 IdP 토큰으로 `tools/list` → 역할에 맞는 툴만 보임. 그 서비스의 그룹이 없는 사용자는 **HTTP 403**(`GW_FORBIDDEN_SERVICE`).
 5. [ ] `describe_table` 없이 `run_query` → `GW_CONTEXT_REQUIRED`.
 6. [ ] 파티션 조건 없는 쿼리 → `GW_PARTITION_MISSING`, 힌트에 오늘 날짜 예시.
 7. [ ] `DELETE ...` → 읽기 전용 역할이면 `GW_OPERATION_DENIED`(retryable=false).
