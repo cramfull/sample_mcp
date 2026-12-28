@@ -99,3 +99,14 @@ grep -n "^### " MEMORY.md                        # 전체 항목 목록
 - 복구: 없음
 - 확인: `uv run pytest tests/test_server.py::test_admission_agrees_with_sdk_on_what_is_a_valid_token tests/test_server.py::test_token_is_verified_once_per_request -q`
 - 관련: src/query_gateway/server.py `AdmissionMiddleware`, src/query_gateway/auth.py. 참고: SDK 단계에서 만료는 leeway 없이 판정되므로 `auth.leeway_seconds`는 사실상 `nbf`/`iat`에만 의미가 있다.
+
+### M-0006 CI의 `ruff format --check`가 문서(.md) 때문에 실패함
+- 날짜: 2026-12-29
+- 태그: ci, tooling
+- 상태: 해결
+- 증상: PR CI의 "Lint and format" 단계가 `1 file would be reformatted, 67 files already formatted`로 실패했다. 로컬 `ruff check .`와 pytest는 통과했다.
+- 원인: 이 저장소의 ruff(0.17.x)는 마크다운 파일 안의 ```python 코드 블록도 포맷 검사한다. 새 문서 `docs/tools-reference.ko.md`의 코드 예시가 줄 길이·줄바꿈 규칙에 맞지 않았다. 커밋 전에 `ruff check`만 돌리고 `ruff format --check`를 빠뜨렸다.
+- 해결: `uv run ruff format docs/tools-reference.ko.md`로 코드 블록을 고쳤다. 내용은 바뀌지 않는다.
+- 복구: 없음
+- 확인: `uv run ruff check . && uv run ruff format --check .` → `All checks passed!`, `68 files already formatted`
+- 관련: .github/workflows/ci.yml. 문서에 파이썬 코드 예시를 넣었으면 커밋 전에 반드시 `ruff format --check .`까지 돌린다.
